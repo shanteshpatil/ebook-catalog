@@ -88,7 +88,13 @@ Formulas in MathML take the same way as `<img src="inline-math:N">`. `formulas.d
 
 Boxes and blocks with text flowing around them become tables with one cell, because Qt draws a line or a float around nothing else. A block floats only when a line of some 40 letters (`BESIDE`) fits next to it.
 
-`catalog.note()` decides whether a link leads to a note, and `Reader.show_note()` shows it in a bubble. EPUB 3 marks notes. Elsewhere the note has to begin with the number of the link, or be an item of a list while the number is raised. This keeps out indexes, contents and links back to the text. Only the first paragraph of a note marked by an anchor is shown.
+`catalog.note()` decides whether a link leads to something better shown in a bubble, and `Reader.show_note()` shows it, with its formulas and pictures. EPUB 3 marks notes and sources. Elsewhere the rules are strict, to keep out indexes, contents and links back to the text:
+
+- `footnote()`: it begins with the number of the link, or is an item of a list while the number is raised. Only the first paragraph of a note marked by an anchor is shown.
+- `source()`: an item of the list of sources has a class that says so, the number of the link, or both the name and the year.
+- `figure()`: an equation, picture or table has the number of the link, and the link is more than a bare number, such as (2.1) or Fig. 3.
+
+`Reader.leave_trail()` remembers the place before a jump by a link, the contents or a search, and `Reader.go_back()` returns there. A whole search leaves one place.
 
 Searching (`Reader.seek_on()`) goes through one section at a time between other events, over the plain text of the book. `flat()` removes accents letter for letter, so a place in the result is the same place in the text. The page can differ from the plain text, for example by hidden parts, so `mark_hits()` finds the current match on the page by the words around it.
 

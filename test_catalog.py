@@ -1925,7 +1925,7 @@ class Windows(Base):
         def note(url):
             found = catalog.note(book, 0, url)
             return found and " ".join(found[2].split())
-        self.assertEqual(note("#n1"), "<div><p>1. První <i>kurzíva</i> text. </p></div>")
+        self.assertEqual(note("#n1"), "<div><p>1. První <i>kurzíva</i> <img src=\"x\"/>text. </p></div>")
         self.assertEqual(note("#n2"), "Druhá &amp; poslední")
         self.assertIn("<p>Třetí</p><p>dva</p>", note("#n3"))
         for url in ("#p136", "#back", "#h", "#nic", "#r1", "c%201.xhtml", "http://a.cz/#n1"):
@@ -1948,6 +1948,66 @@ class Windows(Base):
             reader.note.findChild(QPushButton).click()
         go.assert_called_once_with(0, "n1")
         reader.close()
+
+    def test_sources_equations_and_pictures_in_a_bubble(self):
+        formula = "<math display='block'><mfrac><mi>a</mi><mi>b</mi></mfrac></math>"
+        body = ('<p><a href="#t1">Tab. 1</a> Seznam tabulek</p>'
+                '<p>Viz [<a href="#c2">2</a>], [<a href="#c13">13</a>], [<a href="#c14">14</a>], [<a href="#c15">15</a>], (<a href="#d">Dvořák 2019</a>), Malá '
+                '(<a href="#m">2005</a>), <a epub:type="biblioref" href="#k">Knuth</a>, [<a href="#e">Ein05</a>], <a href="#eq">(2.1)</a>, <a href="#f">obr. 1</a>.</p>'
+                '<p>Rejstřík: <a href="#p1">1</a>, <a href="#p1">2005</a>, <a href="#li3">3</a>, <a href="#h">kap. 2</a>, <a href="#p7">s. 7</a>, Malá <a href="#d2">2005</a></p>'
+                f'<h2 id="h">2 Kapitola</h2><p>Strana<a id="p1"></a> 1 v textu, Malá 2005.</p><p id="p7">Strana 7</p><p id="d2">V roce 2005 sníh.</p>'
+                f'<table><tr><td id="eq">{formula}</td><td>(2.1)</td></tr></table><figure><a id="f"></a><img src="img/cover.png"/><figcaption>Obr. 1</figcaption></figure>'
+                '<table id="t1"><caption>Tab. 1</caption><tr><td>a</td></tr></table><ul><li>x</li><li>x</li><li id="li3">Tři</li></ul>'
+                '<ol><li>První</li><li id="c2"><p>Druhá</p></li></ol><div><span>13.</span><div id="c13">Třináctá</div></div><dl><dt id="c14">[14]</dt><dd>Čtrnáctá</dd></dl>'
+                '<table><tr><td>[15]</td><td id="c15">Patnáctá</td></tr></table><p id="d">DVOŘÁK, P. Geologie. 2019.</p><p id="m">Malá A. (2005) Chemie</p>'
+                '<p id="k">Knuth D.</p><div class="csl-entry" id="e">Einstein</div>')
+        make_epub(self.lib / "a.epub", body=body)
+        book = catalog.open_book(self.lib / "a.epub", "epub")
+
+        def note(url):
+            found = catalog.note(book, 0, url)
+            return found and " ".join(re.sub(r"<(?!img)[^<>]*>", " ", found[2]).split())
+        for url, expected in (("#c2", "2. Druhá"), ("#c13", "13. Třináctá"), ("#c14", "[14] Čtrnáctá"), ("#c15", "[15] Patnáctá"), ("#d", "DVOŘÁK, P. Geologie. 2019."),
+                              ("#m", "Malá A. (2005) Chemie"), ("#k", "Knuth D."), ("#e", "Einstein"), ("#eq", '<img src="inline-math:0" alt="ab"/> (2.1)'),
+                              ("#f", '<img src="img/cover.png"/> Obr. 1'), ("#t1", None), ("#p1", None), ("#li3", None), ("#h", None), ("#p7", None), ("#d2", None)):
+            self.assertEqual(note(url), expected, url)
+        reader = app.Reader(None, "a", book, self.cat)
+        reader.show()
+        reader.follow(QUrl("#eq"))
+        text = reader.note.findChild(QTextBrowser)
+        self.assertEqual(len(text.sketches), 1)
+        self.assertFalse(text.grab().isNull())
+        reader.note.close()
+        reader.close()
+
+    def test_way_back(self):
+        make_epub(self.lib / "a.epub", body='<p>Začátek</p>' + "<p>Text s hledaným slovem.</p>" * 200 + '<p id="x">Cíl</p>' + "<p>Konec.</p>" * 100)
+        for paged in (False, True):
+            self.cat.set("reader_paged", paged)
+            reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+            reader.show()
+            reader.activateWindow()
+            qt.processEvents()
+            self.assertTrue(reader.undo.isHidden())
+            reader.page.scroll_to(1000)
+            start = reader.page.top()
+            reader.follow(QUrl("#x"))
+            middle = reader.page.top()
+            self.assertGreater(middle, start)
+            reader.sought.setText("hledaným")
+            reader.seek()
+            for _ in range(3):
+                reader.next_hit(1)
+            self.assertEqual(len(reader.trail), 2)  # one for the whole search
+            QTest.keyClick(reader.page, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
+            self.assertEqual(reader.page.top(), middle)
+            self.assertFalse(reader.undo.isHidden())
+            reader.undo.click()
+            self.assertEqual(reader.page.top(), start)
+            self.assertTrue(reader.undo.isHidden())
+            reader.go_back()  # nowhere to go
+            self.assertEqual(reader.page.top(), start)
+            reader.close()
 
     def test_normalize_keeps_raised_numbers(self):
         text = catalog.styled('<h2>N</h2><p class="n">a<span class="n">1</span></p>', catalog.css_rules(".n { vertical-align: super; color: red }"), 20,

@@ -998,6 +998,7 @@ class Reader(QDialog):
         self.reading = reading = QFrame(objectName="reading")  # its shortcuts sleep while the closing page is shown
         self.loaded = {}  # font file in the book: (number, family)
         self.place = place  # where to continue; cleared once the page is there
+        self.trail, self.hunting = [], False  # (section, position) of the places left by a link; whether a search left one
         self.page = Page(accessibleName=title)
         self.page.book = book
         self.page.zoomed.connect(self.zoom)
@@ -1019,6 +1020,7 @@ class Reader(QDialog):
                       context=Qt.ShortcutContext.WidgetShortcut)
         for keys, step in (("Ctrl+-", -1), ("Ctrl++", 1), ("Ctrl+=", 1)):
             QShortcut(QKeySequence(keys), reading, lambda step=step: self.zoom(step))
+        QShortcut(QKeySequence("Alt+Left"), reading, self.go_back)
         QShortcut(QKeySequence("Ctrl+0"), reading, lambda: self.change_text(reader_size=self.SIZE))
         self.entries, self.sizes = book.contents(), book.sizes()
         self.build_contents()
@@ -1060,6 +1062,11 @@ class Reader(QDialog):
         bottom.setRowMinimumHeight(0, 30)  # the same with and without the button
         bottom.addWidget(self.position, 0, 0, 1, 3)
         bottom.addWidget(self.done_reading, 0, 2)
+        self.undo = QPushButton(tr("Zpět"), objectName="flat", autoDefault=False, toolTip=tr("Zpět na místo, odkud jste sem přišli") + " (Alt+←)")
+        self.undo.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.undo.clicked.connect(self.go_back)
+        self.undo.hide()
+        bottom.addWidget(self.undo, 0, 0, Qt.AlignmentFlag.AlignLeft)
         bottom.setColumnStretch(0, 1)
         self.split = split = QSplitter()
         for part in (self.side, self.search, self.page):
@@ -1288,6 +1295,7 @@ class Reader(QDialog):
             self.contents.expandAll()
 
     def open_entry(self, item):
+        self.leave_trail()
         self.go(*self.entries[item.data(0, Qt.ItemDataRole.UserRole)][1:3])
 
     def build_finder(self):
@@ -1349,6 +1357,7 @@ class Reader(QDialog):
         self.delay.stop()
         wanted = self.sought.text().strip()
         self.hits, self.hit, self.pattern, self.seen = [], None, finder(wanted) if len(wanted) > 1 else None, 0
+        self.hunting = False
         self.start = self.reading_place()  # from here to the end of the book, then from its beginning
         self.shown = time.monotonic()
         self.seeker.start() if self.pattern else self.seeker.stop()
@@ -1447,6 +1456,9 @@ class Reader(QDialog):
 
     def show_hit(self, number):
         focus = self.focusWidget()
+        if not self.hunting:  # back leads to where the search began, not through all that it found
+            self.leave_trail()
+            self.hunting = True
         self.hit = number
         chapter = self.hits[number][0]
         if chapter != self.page.chapter:
@@ -1665,7 +1677,7 @@ class Reader(QDialog):
         if sheet != self.styleSheet():
             self.setStyleSheet(sheet)
         for button, name in ((self.show_contents, "list"), (self.close_contents, "close"), (self.show_finder, "search"),
-                             (self.close_finder, "close"), (self.back, "left"), (self.forward, "right")):
+                             (self.close_finder, "close"), (self.back, "left"), (self.forward, "right"), (self.undo, "undo")):
             button.setIcon(icon(name, palette=self.look))
         for key, button in self.swatches.items():
             button.setChecked(PAGES[key][1] is own[1] if own else PAGES[key][1]["page"] == colors["page"])
@@ -1785,9 +1797,10 @@ class Reader(QDialog):
         self.simple = None
         self.mark_hits()
 
-    def sketch(self, text):
-        """Get the SVG pictures of the section ready for the page. One that cannot be drawn leaves its description."""
-        letters, column, size, known, names = QFontMetricsF(self.page.font()), self.page.column(), self.page.size_, {}, {}
+    def sketch(self, text, page=None):
+        """Get the SVG pictures and the formulas in a text ready for the page, or the bubble with a note. One that cannot be drawn leaves its description."""
+        page = page or self.page
+        letters, column, size, known, names = QFontMetricsF(page.font()), page.column(), page.size_, {}, {}
         em = letters.xHeight() / formulas.X_HEIGHT  # size of a formula whose letters are as high as those around it
         units = {"": 1, "px": 1, "pt": 4 / 3, "pc": 16, "in": 96, "cm": 96 / 2.54, "mm": 9.6 / 2.54,
                  "em": size, "rem": size, "ex": letters.xHeight()}
@@ -1799,7 +1812,7 @@ class Reader(QDialog):
         def drawing(source):
             """The drawing, and for a formula also its width, height and depth in multiples of the size of its letters."""
             try:
-                data, sizes = self.book.resource(self.page.chapter, source), ()
+                data, sizes = self.book.resource(page.chapter, source), ()
                 if source.startswith(catalog.INLINE_MATH):
                     data, *sizes = formulas.draw(data, catalog.is_block(data))
                 found = catalog.safe_svg(data)
@@ -1840,9 +1853,9 @@ class Reader(QDialog):
                 fixed, (width, height, drop) = True, (part * em for part in sizes)
             if width > column:
                 width, height, drop = column, height * column / width, drop and drop * column / width
-            sketch = self.page.fit_sketch(svg, width, height, drop, fixed)
+            sketch = page.fit_sketch(svg, width, height, drop, fixed)
             name = names.setdefault((source, *sketch[1:]), f"sketch:{len(names)}")
-            self.page.sketches[name] = sketch
+            page.sketches[name] = sketch
             kept = re.sub(r"""(?i)(?<![\w:-])src\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)""", "", tag[0][4:].rstrip("/>"))
             if fixed:
                 kept = re.sub(r"""(?i)(?<![\w:-])(?:width|height)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)""", "", kept)
@@ -1944,6 +1957,26 @@ class Reader(QDialog):
             self.remember()
         self.page.setFocus()
 
+    def leave_trail(self):
+        """Remember this place, before a jump elsewhere."""
+        here = self.page.chapter, self.page.top()
+        if self.trail[-1:] != [here]:
+            self.trail = [*self.trail[-99:], here]
+        self.hunting = False
+        self.undo.show()
+
+    def go_back(self):
+        if not self.trail:
+            return
+        chapter, position = self.trail.pop()
+        self.undo.setVisible(bool(self.trail))
+        self.hunting = False
+        if chapter != self.page.chapter:
+            self.go(chapter)
+        self.page.scroll_to(position)
+        self.remember()
+        self.page.setFocus()
+
     def follow(self, url):
         url = url.toString(QUrl.ComponentFormattingOption.FullyEncoded)
         try:
@@ -1953,24 +1986,32 @@ class Reader(QDialog):
         if note:
             self.show_note(*note)
         elif target := self.book.link(self.page.chapter, url):
+            self.leave_trail()
             self.go(*target)
 
     def show_note(self, chapter, anchor, note):
-        """A note in a bubble next to its number. A click elsewhere or Escape closes it."""
+        """A note, a source or an equation in a bubble next to its number. A click elsewhere or Escape closes it."""
         bubble = QWidget(self, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
         bubble.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)  # for the round corners
         bubble.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        text = QTextBrowser(openLinks=False, accessibleName=tr("Text poznámky"))
+        text = Page(openLinks=False, accessibleName=tr("Text poznámky"))  # it can show the pictures of the book
         text.setFrameShape(QTextBrowser.Shape.NoFrame)
         size = max(13, round(0.9 * self.page.size_))
         note_font = self.page.font().family()
         family = f"font-family: '{note_font}'; " if note_font and not re.search(r"['\"\\{};]", note_font) else ""
         text.setStyleSheet(f"QTextBrowser {{ {family}font-size: {size}px; }}")
         text.document().setDocumentMargin(0)
-        text.document().setDefaultStyleSheet("p { margin: 0 0 6px 0; }")
-        text.setHtml(note)
-        whole = QPushButton(tr("Přejít na poznámku"), objectName="flat", autoDefault=False)
-        whole.clicked.connect(lambda: (bubble.close(), self.go(chapter, anchor)))
+        text.document().setDefaultStyleSheet("p { margin: 0 0 6px 0; } img { max-width: 100%; }")
+        width = min(24 * size, self.page.width() - 32)
+        if "<img" in note or "<table" in note:
+            width = min(36 * size, self.page.width() - 32)
+        text.book, text.chapter, text.look, text.size_ = self.book, chapter, self.look, size
+        text.sketches, text.spacing = {}, min(Page.SPACINGS)
+        text.ensurePolished()
+        text.letters *= (width - 34) / text.column()  # as wide as the bubble
+        text.typeset(without_colors(self.sketch(note, text)), True, False)
+        whole = QPushButton(tr("Přejít na místo v knize"), objectName="flat", autoDefault=False)
+        whole.clicked.connect(lambda: (bubble.close(), self.leave_trail(), self.go(chapter, anchor)))
         frame, around = QFrame(objectName="note"), QVBoxLayout(bubble)
         around.setContentsMargins(0, 0, 0, 0)
         around.addWidget(frame)
@@ -1978,7 +2019,6 @@ class Reader(QDialog):
         layout.setContentsMargins(16, 14, 16, 8)
         layout.addWidget(text)
         layout.addWidget(whole, 0, Qt.AlignmentFlag.AlignRight)
-        width = min(24 * size, self.page.width() - 32)
         text.document().setTextWidth(width - 34)
         text.setFixedHeight(min(math.ceil(text.document().size().height()) + 4, self.page.height() // 2))
         bubble.setFixedWidth(width)
