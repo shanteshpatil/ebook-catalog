@@ -1582,7 +1582,7 @@ class Windows(Base):
             blocks = [reader.page.document().findBlockByNumber(number) for number in range(4)]
             self.assertEqual([block.text().strip() for block in blocks], ["x", "\ufffc", "y", "z"])
             self.assertTrue(blocks[1].blockFormat().alignment() & Qt.AlignmentFlag.AlignHCenter)
-            reader.close()
+            reader.done(0)  # close() does nothing in a window never shown and the book would stay open
 
     def test_small_caption_has_even_lines_and_ends_before_the_heading(self):
         image, buffer = QImage(300, 200, QImage.Format.Format_RGB32), QBuffer()
@@ -2163,13 +2163,13 @@ class Windows(Base):
                 self.assertAlmostEqual(sketch.height, height, 3, tag)
                 self.assertAlmostEqual(sketch.drop, drop, 3, tag)
                 self.assertAlmostEqual(sketch.width, height * 400 / 120 if "width" not in tag else 100, 3, tag)
-                reader.close()
+                reader.done(0)  # close() does nothing in a window never shown and the book would stay open
             for tag in ('<img src="f.png"/>', '<img class="big" src="f.png"/>', '<img src="f.png" style="width: 50%; vertical-align: middle"/>',
                         '<img src="gone.png" style="height: 2em"/>'):  # Qt places these
                 make_epub(self.lib / "a.epub", body=f'<link rel="stylesheet" href="s.css"/><p>x {tag} x</p>', extra=files)
                 reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
                 self.assertFalse(reader.page.sketches, tag)
-                reader.close()
+                reader.done(0)  # close() does nothing in a window never shown and the book would stay open
 
     def test_long_lines_of_code_wrap(self):
         """They go on under their beginning, behind the number of the line, and never stick out of the page."""
@@ -2190,13 +2190,15 @@ class Windows(Base):
             for text in lines:
                 self.assertEqual(block.text(), text)
                 layout = block.layout()
-                letter = QFontMetricsF(block.begin().fragment().charFormat().font()).horizontalAdvance(" ")
+                letters = QFontMetricsF(block.begin().fragment().charFormat().font())
+                letter = letters.horizontalAdvance(" ")
                 edge = block.blockFormat().leftMargin() + block.blockFormat().textIndent()
                 self.assertAlmostEqual(edge, 0, delta=1)
                 self.assertEqual(layout.lineCount() > 1, text != "kratky")
                 self.assertFalse(block.blockFormat().alignment() & Qt.AlignmentFlag.AlignJustify)
                 first = layout.lineAt(0)
                 begin = first.cursorToX(len(text) - len(text.lstrip(" \t7")))[0]
+                begin -= text.count("7") * (letters.horizontalAdvance("7") - letter)  # offscreen Windows has no font with equal letters
                 if layout.lineCount() > 1:
                     starts.append(round((layout.lineAt(1).cursorToX(layout.lineAt(1).textStart())[0] - begin) / letter))
                 block = block.next()
