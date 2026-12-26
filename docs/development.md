@@ -80,7 +80,7 @@ In `reader.py`, `Reader` is the window: panels, settings, moving through the boo
 1. `html()` returns the text. For MOBI, `mobi_styles()` first turns the `width` and `height` of paragraphs, which are the first line indent and the space above, into styles.
 2. `catalog.styled()` works out which styles of the book hold for each element and writes them into it in pixels. Anything not in `STYLES` is dropped, colors always. With **Normalize** only `NORMAL` is left: hidden parts and raised or lowered text.
 3. `Reader.load()` adds the default look, the widths of pictures (`picture_sizes()`, `picture_rules()`) and the fonts of the book (`publisher_rules()`).
-4. `Page.typeset()` changes the finished document: headings, captions, pictures, lists, tables, alignment and line spacing.
+4. `Page.typeset()` changes the finished document: headings, captions, pictures, lists, tables, alignment, code and line spacing.
 
 Drawings (SVG), which are often formulas, go through `Reader.sketch()` before the styles. `Epub.html()` has already put `<img src="inline-svg:N">` in place of those written right in the text. `safe_svg()` copies only known parts of a drawing, `sketch()` counts its size and how deep it stands under the line, and `Page.picture()` paints it when it is to be seen. A drawing in black only takes the colour of the text; another one gets white paper on a dark page.
 
@@ -117,6 +117,7 @@ Turning pages does not change the text. `Page.paginate()` cuts the finished docu
 - Its SVG leaves out a drawing inside a drawing; `safe_svg()` turns it into a `symbol`.
 - It forgets the bottom margin of `div` and `blockquote`; `styled()` hands it to the next element.
 - It knows neither `display: none` nor small capitals that look right; `styled()` cuts out the first and builds the second.
+- It never wraps a line of `<pre>`. `Page.wrap_code()` lets it and hangs the rest of the line under its beginning.
 - `constBits()` does not keep its `QImage` alive, so never call it on a temporary one.
 
 ## Rules worth keeping
