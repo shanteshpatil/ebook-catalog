@@ -99,7 +99,7 @@ class Detail(QDialog):
         cover = QLabel()
         cover.setFixedWidth(260)
         cover.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
-        if pixmap := cover_pixmap(book, QSize(260, 380)):
+        if pixmap := cover_pixmap(book, QSize(260, 380), window.devicePixelRatioF()):
             cover.setPixmap(pixmap)
         else:
             cover.setText(tr("Bez obálky"))

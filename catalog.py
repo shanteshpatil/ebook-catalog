@@ -1463,9 +1463,16 @@ class Mobi:
         text = re.sub(rb"""filepos=["']?(\d+)["']?""", lambda m: b'href="#fp%d"' % int(m[1]), text)
         text = re.sub(rb"""(?i)(<img\b[^<>]*?)recindex=["']?(\d+)["']?""", rb'\1src="\2"', text)
         parts = re.split(r"(?i)<mbp:pagebreak\b[^<>]*>(?:</mbp:pagebreak>)?", body_html(text.decode(self.encoding, "replace")))
-        self.chapters = [p for p in parts if re.search(r"(?i)<img\b", p) or plain_text(p)]
+        self.chapters, anchors = [], ""
+        for part in parts:
+            if re.search(r"(?i)<img\b", part) or plain_text(part):
+                self.chapters.append(anchors + part)
+                anchors = ""
+            else:  # an empty part is left out, but links into it have to lead somewhere: to the next one
+                anchors += "".join(re.findall(r'<a name="fp\d+"></a>', part))
         if not self.chapters:
             raise ValueError(QT_TR_NOOP("v knize není žádný čitelný text"))
+        self.chapters[-1] += anchors
         self.normal = usual_size(self.chapters)
         # Whether the usual paragraph is indented; a few thousand of them are enough to know.
         widths = [w for w in itertools.islice((attribute(m[1], "width") for part in self.chapters

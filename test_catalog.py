@@ -3,6 +3,7 @@ import ast
 import bisect
 import hashlib
 import io
+import math
 import os
 import pathlib
 import re
@@ -66,6 +67,18 @@ def make_epub(path, title="Kniha", authors=("Karel Čapek",), description="", bo
         z.writestr("O/img/cover.png", picture())
         for name, data in extra:
             z.writestr(name, data)
+
+
+LOCKED_PDF = b"""%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 150]>>endobj
+4 0 obj<</V 2/R 3/Length 128/P 4294967292/Filter/Standard
+/O<5487b6327e9a2c52c26378f78a3ff0767dfff5c84077493dd8bc7f6857b65385>
+/U<48b1389f945437457a6668df340dd1a128bf4e5e4e758a4164004e56fffa0108>>>endobj
+trailer<</Size 5/Root 1 0 R/Encrypt 4 0 R/ID[<1f8c035a117db0dcf5e87ea15295a74f><1f8c035a117db0dcf5e87ea15295a74f>]>>
+%%EOF
+"""  # opens with the password "heslo"
 
 
 def make_pdf(path, title="PDF kniha", author="Autor"):
@@ -464,6 +477,19 @@ class Formats(Base):
         make_mobi(self.lib / "drm.mobi", encrypted=2)
         self.assertRaises(catalog.Protected, catalog.open_book, self.lib / "drm.mobi", "mobi")
 
+    def test_mobi_links_into_empty_parts(self):
+        text = ('<html><body><a filepos=0000000001>A</a><a filepos=0000000002>B</a><mbp:pagebreak/><hr/><mbp:pagebreak/>'
+                '<p>Druhá</p><mbp:pagebreak/><br/></body></html>').encode()
+        first, last = text.index(b"<hr/>"), text.index(b"<br/>")
+        text = text.replace(b"0000000001", b"%010d" % first).replace(b"0000000002", b"%010d" % last)
+        make_mobi(self.lib / "m.mobi", text=text)
+        book = catalog.open_book(self.lib / "m.mobi", "mobi")
+        self.addCleanup(book.close)
+        self.assertEqual(len(book.chapters), 2)
+        self.assertEqual(book.link(0, f"#fp{first}"), (1, f"fp{first}"))
+        self.assertEqual(book.link(0, f"#fp{last}"), (1, f"fp{last}"))
+        self.assertEqual(book.contents()[1][0], "Druhá")
+
     def test_palmdoc_text_with_data_behind_it(self):
         text = (b"<html><body><p>Ahoj" + b"\xe1hoj"  # a space and a letter in one byte
                 + struct.pack(">H", 0x8000 | 5 << 3 | 2)  # five characters back, five long
@@ -611,6 +637,13 @@ class Formats(Base):
         self.scan()
         self.assertEqual({(b["title"], b["author"], bool(b["cover"])) for b in self.books.values()},
                          {("PDF kniha", "Autor", True), ("Dokument", "Já", False)})
+
+    def test_pdf_with_a_password_is_explained(self):
+        (self.lib / "locked.pdf").write_bytes(LOCKED_PDF)
+        self.scan()
+        error = self.books["locked"]["files"][0]["error"]
+        self.assertIn("chráněné heslem", app.explain(error))
+        self.assertIn("poškozený", app.explain("PdfiumError: Failed to load document (PDFium: Data format error)."))
 
     def test_csv_does_not_run_formulas(self):
         make_epub(self.lib / "a.epub", title="=1+1")
@@ -1334,11 +1367,22 @@ class Windows(Base):
         picture.fill(QColor("#c02020"))
         picture.save(str(self.data / "narrow.png"))
         QPixmapCache.clear()
-        card = app.card_cover({"cover": str(self.data / "narrow.png"), "cover_key": "narrow"}, QSize(172, 226)).toImage()
+        card = app.card_cover({"cover": str(self.data / "narrow.png"), "cover_key": "narrow"}, QSize(172, 226), 1).toImage()
         self.assertEqual(card.size().toTuple(), (172, 226))
         side = card.pixelColor(5, 113)
         self.assertGreater(side.red(), 2 * side.green())
         self.assertEqual(card.pixelColor(0, 0).alpha(), 0)  # the corner of the card stays round
+
+    def test_covers_are_sharp_on_scaled_displays(self):
+        (self.data / "sharp.jpg").write_bytes(picture("JPG", 320, 480))
+        book, size = {"cover": str(self.data / "sharp.jpg"), "cover_key": "sharp"}, QSize(172, 226)
+        QPixmapCache.clear()
+        for ratio in (1, 1.25, 1.5, 2):
+            card, cover = app.card_cover(book, size, ratio), widgets.cover_pixmap(book, size, ratio)
+            self.assertEqual((card.width(), card.height()), (math.ceil(172 * ratio), math.ceil(226 * ratio)))
+            self.assertEqual(card.devicePixelRatio(), ratio)
+            self.assertAlmostEqual(cover.height(), 226 * ratio, delta=1)
+            self.assertAlmostEqual(cover.deviceIndependentSize().height(), 226, delta=1)  # as big as before, only sharper
 
     def test_cards_keep_their_distance_in_any_width(self):
         for name in "abcdefgh":

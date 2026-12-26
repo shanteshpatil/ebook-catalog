@@ -1,5 +1,6 @@
 """The main window. All data work lives in catalog.py."""
 import datetime
+import math
 import os
 import sys
 import traceback
@@ -99,28 +100,32 @@ class Books(QAbstractTableModel):
                               tr("hodnocení {} z 5").format(book["rating"]) if book["rating"] else tr("bez hodnocení")])
 
 
-def card_cover(book, size):
+def card_cover(book, size, ratio):
     """The whole cover in front of its own blurred enlargement, which fills what the cover leaves free."""
-    key, result = f"{book['cover_key']}-card", QPixmap()
+    key, result = f"{book['cover_key']}-card-{ratio}", QPixmap()
     if not book["cover"] or QPixmapCache.find(key, result):
         return result if book["cover"] else None
-    if not (cover := scaled_cover(book, size)):
+    if not (cover := scaled_cover(book, size, ratio)):
         return None
     smooth = Qt.TransformationMode.SmoothTransformation
-    back = cover.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding, smooth)
+    back = QPixmap(cover)
+    back.setDevicePixelRatio(1)  # it is blurred anyway
+    back = back.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding, smooth)
     back = back.copy(QRect(QPoint((back.width() - size.width()) // 2, (back.height() - size.height()) // 2), size))
     for part in (4, 16, 8, 4, 2, 1):  # shrinking and enlarging in steps is a cheap blur
         back = back.scaled(size / part, Qt.AspectRatioMode.IgnoreAspectRatio, smooth)
-    result = QPixmap(size)
+    result = QPixmap(math.ceil(size.width() * ratio), math.ceil(size.height() * ratio))
+    result.setDevicePixelRatio(ratio)
     result.fill(Qt.GlobalColor.transparent)
     painter = QPainter(result)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
     top = QPainterPath()  # rounded like the card, but only at the top
     top.addRoundedRect(QRectF(0, 0, size.width(), size.height() + 20), 9, 9)
     painter.setClipPath(top)
-    painter.drawPixmap(0, 0, back)
-    painter.fillRect(result.rect(), QColor(0, 0, 0, 50))  # keeps the edge of the cover visible
-    painter.drawPixmap((size.width() - cover.width()) // 2, (size.height() - cover.height()) // 2, cover)
+    painter.drawPixmap(QRect(QPoint(0, 0), size), back)
+    painter.fillRect(QRect(QPoint(0, 0), size), QColor(0, 0, 0, 50))  # keeps the edge of the cover visible
+    shown = cover.deviceIndependentSize().toSize()
+    painter.drawPixmap((size.width() - shown.width()) // 2, (size.height() - shown.height()) // 2, cover)
     painter.end()
     QPixmapCache.insert(key, result)
     return result
@@ -150,7 +155,7 @@ class CardDelegate(QStyledItemDelegate):
         area = QRect(card.left() + 1, card.top() + 1, card.width() - 2, 226)
         if book["missing"]:
             painter.setOpacity(0.4)
-        if pixmap := card_cover(book, area.size()):
+        if pixmap := card_cover(book, area.size(), painter.device().devicePixelRatioF()):
             painter.drawPixmap(area.topLeft(), pixmap)
         else:
             painter.fillRect(area.adjusted(0, 8, 0, 0), QColor(colors["blank"]))
@@ -241,7 +246,7 @@ class RowDelegate(QStyledItemDelegate):
         super().initStyleOption(option, index)
         if index.column() == 0:
             book = index.model().rows[index.row()]
-            pixmap = cover_pixmap(book, self.COVER)
+            pixmap = cover_pixmap(book, self.COVER, option.widget.devicePixelRatioF())
             if not pixmap:
                 pixmap = QPixmap(self.COVER)
                 pixmap.fill(QColor(colors["blank"]))
@@ -341,12 +346,14 @@ class Grid(QListView):
 
     def paintEvent(self, event):
         if not self.picture.isNull():
-            size = self.viewport().size()
-            if self.scaled.isNull() or self.scaled.size() != size:
+            ratio = self.devicePixelRatioF()
+            size = self.viewport().size() * ratio
+            if self.scaled.isNull() or self.scaled.size() != size or self.scaled.devicePixelRatio() != ratio:
                 big = self.picture.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                                           Qt.TransformationMode.SmoothTransformation)
                 self.scaled = big.copy(QRect(QPoint((big.width() - size.width()) // 2,
                                                     (big.height() - size.height()) // 2), size))
+                self.scaled.setDevicePixelRatio(ratio)
             painter = QPainter(self.viewport())
             painter.drawPixmap(0, 0, self.scaled)
             painter.end()
@@ -1062,7 +1069,7 @@ def main():
     app.setStyle("Fusion")
     apply_theme("system")
     set_language("system")  # until the catalog with the setting is open
-    QPixmapCache.setCacheLimit(200 * 1024)  # about 1,200 covers
+    QPixmapCache.setCacheLimit(200 * 1024)  # about 1,200 covers, a quarter of that at 200 %
     folder = catalog.data_folder()
     try:
         folder.mkdir(parents=True, exist_ok=True)

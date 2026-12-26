@@ -131,6 +131,8 @@ def explain(error):
     """What happened and what to do about it. Takes an exception or the "Type: text" stored with a file."""
     text = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
     kind, _, detail = text.partition(": ")
+    if kind == "PdfiumError" and "password" in detail.lower():  # as PDFium says it, so that older catalogs get it right too
+        return tr("PDF je chráněné heslem, proto z něj nejde načíst název ani obálku. Otevřete ho ve svém prohlížeči PDF.")
     if kind == "ValueError":  # our own, already readable
         text, colon, rest = detail.partition(": ")
         text = tr(text) + colon + rest
@@ -157,19 +159,23 @@ def message(parent, title, text, buttons=QMessageBox.StandardButton.Ok, icon=QMe
     return run(box)
 
 
-def scaled_cover(book, size):
+def scaled_cover(book, size, ratio):
+    """The cover as sharp as the display can show it; ratio is its scaling, such as 1.5 for 150 %."""
     pixmap = QPixmap(book["cover"])
-    return None if pixmap.isNull() else pixmap.scaled(size, Qt.AspectRatioMode.KeepAspectRatio,
-                                                      Qt.TransformationMode.SmoothTransformation)
+    if pixmap.isNull():
+        return None
+    pixmap = pixmap.scaled(size * ratio, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    pixmap.setDevicePixelRatio(ratio)
+    return pixmap
 
 
-def cover_pixmap(book, size):
+def cover_pixmap(book, size, ratio):
     if not book["cover"]:
         return None
-    key = f"{book['cover_key']}-{size.width()}"
+    key = f"{book['cover_key']}-{size.width()}-{ratio}"
     pixmap = QPixmap()
     if not QPixmapCache.find(key, pixmap):
-        if not (pixmap := scaled_cover(book, size)):
+        if not (pixmap := scaled_cover(book, size, ratio)):
             return None
         QPixmapCache.insert(key, pixmap)
     return pixmap
