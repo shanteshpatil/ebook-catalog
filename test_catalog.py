@@ -1480,6 +1480,25 @@ class Windows(Base):
             self.assertAlmostEqual(max(drawn), baseline + inline[0].drop, delta=3)
             reader.close()
 
+    def test_formulas_of_the_next_section_are_drawn_ahead(self):
+        make_epub(self.lib / "a.epub", body="<p>a</p>")
+        book = catalog.open_book(self.lib / "a.epub", "epub")
+        sections = ["<p>a</p>", "<p>b</p>", "<math><mn>1</mn></math><math><ci>x</ci></math><math><mn>2</mn></math>", "<math><mn>3</mn></math>"]
+        book.chapters = list(range(len(sections)))
+        book.text, book.rules = lambda index: f"<html><body>{sections[index]}</body></html>", lambda index: []
+        book.sizes = lambda: [1] * len(sections)
+        reader_module.drawn_formula.cache_clear()
+        with mock.patch.object(formulas, "draw", wraps=formulas.draw) as draw:
+            reader = app.Reader(None, "a", book, self.cat)
+            draw.assert_not_called()
+            while reader.ahead.isActive():
+                app.QApplication.processEvents()
+            self.assertEqual(draw.call_count, 3)  # over the section without any, but no further
+            reader.go(2)
+            self.assertEqual((draw.call_count, len(reader.page.sketches)), (3, 2))
+            reader.done(0)
+            self.assertFalse(reader.ahead.isActive())
+
     def test_formulas_of_different_height_share_a_line(self):
         svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0H10V10H0Z"/></svg>'
         cases = [(20, 0), (80, 40), (12, 4), (50, 10)]  # height and depth under the line

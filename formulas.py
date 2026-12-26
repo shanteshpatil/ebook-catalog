@@ -121,7 +121,6 @@ def painter():
     return ziamath
 
 
-@functools.lru_cache(4000)
 def draw(markup, block=False):
     """(SVG, width, height, depth under the line) of a formula, all in multiples of the size of the text.
     Raises an exception when it cannot be drawn."""

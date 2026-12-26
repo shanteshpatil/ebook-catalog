@@ -84,7 +84,7 @@ In `reader.py`, `Reader` is the window: panels, settings, moving through the boo
 
 Drawings (SVG), which are often formulas, go through `Reader.sketch()` before the styles. `Epub.html()` has already put `<img src="inline-svg:N">` in place of those written right in the text. `safe_svg()` copies only known parts of a drawing, `sketch()` counts its size and how deep it stands under the line, and `Page.picture()` paints it when it is to be seen. A drawing in black only takes the colour of the text; another one gets white paper on a dark page.
 
-`Page.loadResource()` gives Qt only a blank picture of the right size. `Pictures` decodes and paints the real one when it comes into view, so a chapter with hundreds of formulas opens quickly.
+`Page.loadResource()` gives Qt only a blank picture of the right size. `Pictures` decodes and paints the real one when it comes into view, so a chapter with hundreds of formulas opens quickly. Drawing formulas in MathML is slow and their size must be known before the layout, so `Reader.draw_ahead()` draws those of the next section while the current one is being read; `drawn_formula()` keeps them.
 
 Pictures made of pixels, which can be formulas too, get ready in `on_page()`. `ink_of()` recognizes black lines on white or on nothing and these take the colour of the text without the paper. Photos, engravings, and pictures with colours or filled areas stay as they are, so when in doubt, it must say no: a negative of a face is worse than a white box. A small picture whose height or depth under the line comes from the book goes through `Reader.sketch()` like a drawing. `catalog.placed()` finds these sizes in the style sheets first and writes them into `<img>` as `x-placed`.
 

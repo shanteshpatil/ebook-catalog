@@ -2,6 +2,7 @@
 import bisect
 import collections
 import contextlib
+import functools
 import html
 import itertools
 import math
@@ -147,6 +148,17 @@ def is_dark(look):
 def is_svg(source):
     """Whether the address of a picture leads to a drawing or a formula."""
     return source.startswith((catalog.INLINE_SVG, catalog.INLINE_MATH)) or bool(re.search(r"(?i)\.svg(?:[?#]|$)", source))
+
+
+@functools.lru_cache(4000)
+def drawn_formula(markup):
+    """The drawing of a formula with its width, height and depth in multiples of the size of its letters, or None."""
+    try:
+        data, *sizes = formulas.draw(markup, catalog.is_block(markup))
+        found = catalog.safe_svg(data)
+        return (found, *sizes) if QSvgRenderer(found.data).isValid() else None
+    except Exception:  # damaged or made to freeze the reader
+        return None
 
 
 def blank(size, ratio=1):
@@ -1339,6 +1351,8 @@ class Reader(QDialog):
         self.build_panel()
         self.pages = QStackedLayout(self)
         self.pages.addWidget(reading)
+        self.ahead = QTimer(self, interval=0)
+        self.ahead.timeout.connect(lambda: next(self.coming, None) or self.ahead.stop())
         self.recolor(load=False)
         self.show_text()
         self.go(place[0] if place and place[0] < len(book.chapters) else 0)
@@ -1459,6 +1473,7 @@ class Reader(QDialog):
 
     def leave(self):
         self.saver.stop()
+        self.ahead.stop()
         self.seeker.stop()
         self.slow.stop()
         self.delay.stop()
@@ -2070,14 +2085,14 @@ class Reader(QDialog):
         def drawing(source):
             """The drawing, and for a formula also its width, height and depth in multiples of the size of its letters."""
             try:
-                data, sizes = self.book.resource(page.chapter, source), ()
+                data = self.book.resource(page.chapter, source)
                 if not is_svg(source):
                     own = catalog.picture_size(data)
                     return None if own.isEmpty() else (catalog.Drawing(data, str(own.width()), str(own.height()), own.toTuple(), None),)
                 if source.startswith(catalog.INLINE_MATH):
-                    data, *sizes = formulas.draw(data, catalog.is_block(data))
+                    return drawn_formula(data)
                 found = catalog.safe_svg(data)
-                return (found, *sizes) if QSvgRenderer(found.data).isValid() else None
+                return (found,) if QSvgRenderer(found.data).isValid() else None
             except Exception:  # damaged, missing or made to freeze the reader
                 return None
 
@@ -2225,6 +2240,23 @@ class Reader(QDialog):
         if self.isVisible():  # not while opening: the saved place is still to be shown
             self.remember()
         self.page.setFocus()
+        self.coming = self.draw_ahead()
+        self.ahead.start()
+
+    def draw_ahead(self):
+        """Draw the formulas of the next section that has some, one at a time between other events. Hundreds of them take seconds."""
+        for chapter in range(self.page.chapter + 1, min(self.page.chapter + 4, len(self.book.chapters))):  # title pages have none
+            try:
+                names = re.findall(rf'src="({catalog.INLINE_MATH}\d+)"', self.book.html(chapter, True))
+                found = [self.book.resource(chapter, name) for name in names]
+            except Exception:  # a damaged section says so when it is opened
+                found = []
+            yield True
+            for formula in found:
+                drawn_formula(formula)
+                yield True
+            if found:
+                return
 
     def leave_trail(self):
         """Remember this place, before a jump elsewhere."""
