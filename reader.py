@@ -2,17 +2,19 @@
 import bisect
 import collections
 import contextlib
+import functools
 import html
 import itertools
 import math
 import re
 import time
 
-from PySide6.QtCore import (QEasingCurve, QEvent, QLocale, QMargins, QPoint, QPointF, QRectF, QSignalBlocker, QSize, QTimer,
-                            QUrl, QVariantAnimation, Qt, Signal)
+from PySide6.QtCore import (QBuffer, QEasingCurve, QEvent, QIODevice, QLocale, QMargins, QMimeData, QPoint, QPointF, QRect,
+                            QRectF, QSignalBlocker, QSize, QTimer, QUrl, QVariantAnimation, Qt, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontInfo, QFontMetricsF, QIcon, QImage, QKeySequence,
                            QPainter, QPixmap, QPyTextObject, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor,
-                           QTextDocument, QTextFormat, QTextFrameFormat, QTextLength, QTextListFormat, QTextOption, QTextTable)
+                           QTextDocument, QTextDocumentWriter, QTextFormat, QTextFrameFormat, QTextLength, QTextListFormat,
+                           QTextOption, QTextTable)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter,
@@ -69,15 +71,129 @@ def picture_size(image):
     return size.width(), size.height()
 
 
-def paint_sketch(sketch, look, ratio, column):
-    """The drawing as a picture for the page. ratio is how many pixels of the screen make one of the page."""
+INK = bytes(0 if light > 242 else min(255, (242 - light) * 5 // 4) for light in range(256))  # how much of the colour a shade of grey gets
+KINDS = bytes(ord("b" if light < 48 else "g" if light <= 200 else " ") for light in range(256))  # black, grey and white
+AREA = re.compile(rb"g{8,}|b{24,}")  # so much grey at once is no edge of a letter, so much black no line
+
+
+def flattened(image):
+    """The picture as it looks on white paper."""
+    if not image.hasAlphaChannel():
+        return image
+    flat = QImage(image.size(), QImage.Format.Format_RGB32)
+    flat.fill(QColor("white"))
+    painter = QPainter(flat)
+    painter.drawImage(flat.rect(), image)
+    painter.end()
+    return flat
+
+
+def ink_of(image):
+    """The shades of grey of a formula or a line drawing, black on white or on nothing. None for anything else: photos,
+    engravings and charts with colours or filled areas must stay as they are. A sample of the lines decides."""
+    if image.width() * image.height() > 16e6:
+        return None
+    flat = flattened(image)
+    if not flat.isGrayscale():
+        small = flat.scaled(flat.size().boundedTo(QSize(100, 100))).convertToFormat(QImage.Format.Format_RGB32)
+        points = bytes(small.constBits())
+        colored = sum(max(point) - min(point) > 40 for point in zip(points[::4], points[1::4], points[2::4]))
+        if colored * 2000 > len(points) // 4:
+            return None
+    grey = flat.convertToFormat(QImage.Format.Format_Grayscale8)
+    width, height, step, points = grey.width(), grey.height(), grey.bytesPerLine(), bytes(grey.constBits())
+    most = 0.45 if min(width, height) <= 48 else 0.2  # a symbol cut out close to its edges is quite black
+    points = points.translate(KINDS)
+    rows = [points[y * step:y * step + width] for y in range(0, height, -(-height // 64))]
+    columns = [points[x::step] for x in range(0, width, -(-width // 64))]
+    for lines in (rows, columns):  # an edge is thin at least in one direction
+        size = sum(map(len, lines))
+        inked = size - sum(line.count(b" ") for line in lines)
+        if not 0 < inked <= most * size:
+            return None
+        toned = sorted(sum(map(len, AREA.findall(line))) if b"g" * 8 in line or b"b" * 24 in line else 0 for line in lines)
+        if sum(toned[:len(toned) * 9 // 10]) <= 0.003 * size:  # the rest can be soft edges of fraction bars
+            return grey
+    return None
+
+
+def on_page(image, look):
+    """A picture from the book ready for the colours of the page: black lines get the colour of the text and lose their
+    white paper. One with a transparent background keeps white under it on a dark page, else its black parts would vanish."""
+    if image.isNull():
+        return image
+    if grey := ink_of(image):
+        step, width = grey.bytesPerLine(), grey.width()
+        amounts = bytes(grey.constBits()).translate(INK)
+        inked = QImage(image.size(), QImage.Format.Format_ARGB32_Premultiplied)
+        inked.fill(QColor(look["text"]))
+        painter = QPainter(inked)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+        painter.drawImage(0, 0, QImage(amounts, width, grey.height(), step, QImage.Format.Format_Alpha8))
+        painter.end()
+        return inked
+    if image.hasAlphaChannel() and is_dark(look):
+        flat = flattened(image)
+        small = flat.scaled(64, 64).convertToFormat(QImage.Format.Format_RGB32)  # it must outlive its bits
+        points = bytes(small.constBits())
+        if min(map(max, zip(points[::4], points[1::4], points[2::4]))) < 128:  # a light one can be seen without it
+            return flat
+    return image
+
+
+def is_dark(look):
+    return QColor(look["page"]).lightness() < 128
+
+
+def is_svg(source):
+    """Whether the address of a picture leads to a drawing or a formula."""
+    return source.startswith((catalog.INLINE_SVG, catalog.INLINE_MATH)) or bool(re.search(r"(?i)\.svg(?:[?#]|$)", source))
+
+
+@functools.lru_cache(4000)
+def drawn_formula(markup):
+    """The drawing of a formula with its width, height and depth in multiples of the size of its letters, or None."""
+    try:
+        data, *sizes = formulas.draw(markup, catalog.is_block(markup))
+        found = catalog.safe_svg(data)
+        return (found, *sizes) if QSvgRenderer(found.data).isValid() else None
+    except Exception:  # damaged or made to freeze the reader
+        return None
+
+
+def blank(size, ratio=1):
+    """What Qt gets for a picture until it is painted. The layout asks for its size only."""
+    image = QImage(size, QImage.Format.Format_Mono)
+    if not image.isNull():
+        image.fill(1)
+        image.setDevicePixelRatio(ratio)
+    return image
+
+
+def sketch_size(sketch, ratio, column):
+    """Size of the picture in pixels, and how many of them make one of the page. ratio is the one of the screen."""
     width, height = sketch.room
     if not sketch.fixed:
         ratio *= max(1, column / width)  # the style of the book can enlarge it
     ratio = min(ratio, math.sqrt(16e6 / (width * height)))
-    image = QImage(max(1, round(width * ratio)), max(1, round(height * ratio)), QImage.Format.Format_ARGB32_Premultiplied)
-    dark = QColor(look["page"]).lightness() < 128
-    image.fill(QColor("white") if dark and not sketch.drawing.plain else Qt.GlobalColor.transparent)
+    return QSize(max(1, round(width * ratio)), max(1, round(height * ratio))), ratio
+
+
+def paint_sketch(sketch, look, ratio, column):
+    """The drawing as a picture for the page."""
+    size, ratio = sketch_size(sketch, ratio, column)
+    image = QImage(size, QImage.Format.Format_ARGB32_Premultiplied)
+    painted = sketch.drawing.plain is None  # not a drawing but a picture made of pixels
+    image.fill(QColor("white") if is_dark(look) and not sketch.drawing.plain and not painted else Qt.GlobalColor.transparent)
+    if painted:
+        place = QRect(0, round(sketch.top * ratio), max(1, round(sketch.width * ratio)), max(1, round(sketch.height * ratio)))
+        picture = on_page(catalog.read_picture(sketch.drawing.data), look)
+        painter = QPainter(image)
+        painter.drawImage(place.topLeft(), picture.scaled(place.size(), Qt.AspectRatioMode.IgnoreAspectRatio,
+                                                          Qt.TransformationMode.SmoothTransformation))
+        painter.end()
+        image.setDevicePixelRatio(ratio)
+        return image
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.scale(ratio, ratio)
@@ -92,11 +208,13 @@ def paint_sketch(sketch, look, ratio, column):
 
 
 class Pictures(QPyTextObject):
-    """Draws the pictures of a text. Qt shrinks them by leaving out pixels, which breaks thin lines and letters."""
-    KEPT = 100
+    """Draws the pictures of a text. Qt shrinks them by leaving out pixels, which breaks thin lines and letters.
+    They are decoded only here: a chapter can have hundreds of formulas and a few are seen at once."""
+    KEPT = 100e6  # bytes
 
     def __init__(self, page):
         super().__init__(page)
+        self.page = page
         self.layout, self.scaled = page.document().documentLayout(), {}
         self.usual = self.layout.handlerForObject(QTextFormat.ObjectTypes.ImageObject.value)
         self.layout.registerHandler(QTextFormat.ObjectTypes.ImageObject.value, self)
@@ -105,21 +223,25 @@ class Pictures(QPyTextObject):
         return self.usual.intrinsicSize(document, position, look)
 
     def drawObject(self, painter, place, document, position, look):
-        image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(look.toImageFormat().name()))
+        name = look.toImageFormat().name()
+        image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(name))
         screen = painter.deviceTransform()
         there = screen.mapRect(place)
         size = QSize(round(there.width()), round(there.height()))
         if not isinstance(image, QImage) or image.isNull() or size.isEmpty():
             self.usual.drawObject(painter, place, document, position, look)
             return
-        key = image.cacheKey(), size.width(), size.height()
+        key = name, size.width(), size.height()
         if key not in self.scaled:
+            image = self.page.picture(QUrl(name))
+            if image.isNull():
+                return  # damaged
             shown = image if image.size() == size else image.scaled(
                 size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
             shown = QImage(shown)  # its own ratio
             shown.setDevicePixelRatio(screen.m11())
             self.scaled[key] = shown
-            while len(self.scaled) > self.KEPT:
+            while len(self.scaled) > 1 and sum(kept.sizeInBytes() for kept in self.scaled.values()) > self.KEPT:
                 del self.scaled[next(iter(self.scaled))]
         corner = screen.inverted()[0].map(QPointF(round(there.x()), round(there.y())))  # else Qt would resample it once more
         painter.drawImage(corner, self.scaled[key])
@@ -438,14 +560,49 @@ class Page(QTextBrowser):
 
     def loadResource(self, kind, url):
         if sketch := self.sketches.get(url.toString()):
-            return paint_sketch(sketch, self.look, self.devicePixelRatioF(), self.column())
+            return blank(*sketch_size(sketch, self.devicePixelRatioF(), self.column()))
         if self.book and kind == QTextDocument.ResourceType.ImageResource.value:
-            try:
-                data = self.book.resource(self.chapter, url.toString(QUrl.ComponentFormattingOption.FullyEncoded))
-            except Exception:
-                data = None
-            return catalog.read_picture(data) if data else QImage()
+            data = self.picture_data(url)
+            return blank(catalog.picture_size(data)) if data else QImage()
         return b""
+
+    def createMimeDataFromSelection(self):
+        """Copied text takes its pictures along, so it needs the real ones."""
+        chosen, usual, copied = self.textCursor(), super().createMimeDataFromSelection(), QTextDocument()
+        names, block = set(), self.document().findBlock(chosen.selectionStart())
+        while block.isValid() and block.position() < chosen.selectionEnd():
+            parts = block.begin()
+            while not parts.atEnd():
+                look, at = parts.fragment().charFormat(), parts.fragment().position()
+                if look.isImageFormat() and chosen.selectionStart() <= at < chosen.selectionEnd():
+                    names.add(look.toImageFormat().name())
+                parts += 1
+            block = block.next()
+        if not names:
+            return usual
+        for url in map(QUrl, names):
+            copied.addResource(QTextDocument.ResourceType.ImageResource.value, url, self.picture(url))
+        QTextCursor(copied).insertFragment(chosen.selection())
+        data, written = QMimeData(), QBuffer()
+        written.open(QIODevice.OpenModeFlag.WriteOnly)
+        QTextDocumentWriter(written, b"odf").write(copied)
+        data.setText(usual.text())
+        data.setHtml(usual.html())
+        data.setData("application/vnd.oasis.opendocument.text", written.data())
+        return data
+
+    def picture_data(self, url):
+        try:
+            return self.book.resource(self.chapter, url.toString(QUrl.ComponentFormattingOption.FullyEncoded))
+        except Exception:
+            return None
+
+    def picture(self, url):
+        """The picture itself, in the colours of the page."""
+        if sketch := self.sketches.get(url.toString()):
+            return paint_sketch(sketch, self.look, self.devicePixelRatioF(), self.column())
+        data = self.picture_data(url)
+        return on_page(catalog.read_picture(data), self.look) if data else QImage()
 
     def typeset(self, text, normalize, styled):
         self.captions, self.headings, self.credits, self.pages, self.pictures = [], [], [], None, None
@@ -733,6 +890,8 @@ class Page(QTextBrowser):
             image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(picture.name()))
             width, height = picture_size(image)
             if in_line:
+                if sketch.fixed:
+                    picture.setMaximumWidth(QTextLength(QTextLength.Type.PercentageLength, 100))  # its size is counted already
                 picture.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignBaseline)
                 picture.setFontFamilies(self.font().families())
                 picture.setProperty(QTextFormat.Property.FontPixelSize.value, sketch.letters)
@@ -1192,6 +1351,8 @@ class Reader(QDialog):
         self.build_panel()
         self.pages = QStackedLayout(self)
         self.pages.addWidget(reading)
+        self.ahead = QTimer(self, interval=0)
+        self.ahead.timeout.connect(lambda: next(self.coming, None) or self.ahead.stop())
         self.recolor(load=False)
         self.show_text()
         self.go(place[0] if place and place[0] < len(book.chapters) else 0)
@@ -1312,6 +1473,7 @@ class Reader(QDialog):
 
     def leave(self):
         self.saver.stop()
+        self.ahead.stop()
         self.seeker.stop()
         self.slow.stop()
         self.delay.stop()
@@ -1880,7 +2042,7 @@ class Reader(QDialog):
                       f"margin-top: {above}px; margin-bottom: {below}px; }}\n")
         try:
             text, found = self.book.html(chapter, normalize), self.book.rules(chapter)
-            text = self.sketch(text)
+            text = self.sketch(catalog.placed(text, found))
             text = catalog.styled(text, found, self.page.size_, catalog.NORMAL if normalize else catalog.STYLES, self.page.column())
             if normalize or not found:  # else catalog.styled does it
                 cells = ", ".join(["table", *(f"td h{level}" for level in range(1, 7))])
@@ -1908,7 +2070,8 @@ class Reader(QDialog):
         self.mark_hits()
 
     def sketch(self, text, page=None):
-        """Get the SVG pictures and the formulas in a text ready for the page, or the bubble with a note. One that cannot be drawn leaves its description."""
+        """Get the SVG pictures and the formulas in a text ready for the page, or the bubble with a note. One that cannot be drawn leaves its description.
+        So are small pictures of other kinds, mostly formulas too, when the book says how high they are or how deep they stand."""
         page = page or self.page
         letters, column, size, known, names = QFontMetricsF(page.font()), page.column(), page.size_, {}, {}
         em = letters.xHeight() / formulas.X_HEIGHT  # size of a formula whose letters are as high as those around it
@@ -1922,41 +2085,52 @@ class Reader(QDialog):
         def drawing(source):
             """The drawing, and for a formula also its width, height and depth in multiples of the size of its letters."""
             try:
-                data, sizes = self.book.resource(page.chapter, source), ()
+                data = self.book.resource(page.chapter, source)
+                if not is_svg(source):
+                    own = catalog.picture_size(data)
+                    return None if own.isEmpty() else (catalog.Drawing(data, str(own.width()), str(own.height()), own.toTuple(), None),)
                 if source.startswith(catalog.INLINE_MATH):
-                    data, *sizes = formulas.draw(data, catalog.is_block(data))
+                    return drawn_formula(data)
                 found = catalog.safe_svg(data)
-                return (found, *sizes) if QSvgRenderer(found.data).isValid() else None
+                return (found,) if QSvgRenderer(found.data).isValid() else None
             except Exception:  # damaged, missing or made to freeze the reader
                 return None
 
         def place(tag):
             source = html.unescape(catalog.attribute(tag[0], "src"))
-            if not source.startswith((catalog.INLINE_SVG, catalog.INLINE_MATH)) and not re.search(r"(?i)\.svg(?:[?#]|$)", source):
-                return tag[0]
+            css = {name: value for part in ("style", "x-placed") for name, value, _ in catalog.declarations(html.unescape(catalog.attribute(tag[0], part)))}
+            given = [css.get(side) or catalog.attribute(tag[0], side) for side in ("width", "height")]
+            width, height = (None, None) if given[0].endswith("%") else map(pixels, given)
+            aligned, painted = css.get("vertical-align") or catalog.attribute(tag[0], "align").strip().lower(), not is_svg(source)
+            if painted and (given[0].endswith("%") or not pixels(css.get("height", "")) and pixels(aligned) is None
+                            and aligned not in ("middle", "absmiddle", "text-bottom")):
+                return tag[0]  # Qt can place it itself
             if source not in known:
                 known[source] = drawing(source)
             if not known[source]:
+                if painted:
+                    return tag[0]
                 if spare := catalog.attribute(tag[0], "altimg"):
                     return re.sub(r"(?i)<img\b[^<>]*>", place, f'<img src="{spare}" alt="{catalog.attribute(tag[0], "alt")}">')
                 about = catalog.attribute(tag[0], "alt") or catalog.attribute(tag[0], "data-tex")
                 return html.escape(html.unescape(about)) or ("" if source.startswith(catalog.INLINE_MATH) else tag[0])
             svg, *sizes = known[source]
-            style = html.unescape(catalog.attribute(tag[0], "style"))
-            css = {name: value for name, value, _ in catalog.declarations(style)}
-            width, height = (pixels(css.get(side) or catalog.attribute(tag[0], side)) for side in ("width", "height"))
             own = pixels(svg.width) or 0, pixels(svg.height) or 0
             box = svg.box or (own if all(own) else (300, 150))
-            fixed, shape = bool(width or height), box[0] / box[1]
-            if not fixed:
+            fixed, shape = bool(width or height or painted), box[0] / box[1]
+            if painted and (height or (width / shape if width else own[1])) > max(page.BIG_PICTURE, 6 * size):
+                return tag[0]
+            if not (width or height):
                 width, height = own
             width = width or (height * shape if height else column)
             height = height or width / shape
-            aligned, drop = css.get("vertical-align", ""), None
+            drop = None
             if (raised := pixels(aligned)) is not None:
                 drop = -raised
-            elif aligned == "middle":
+            elif aligned == "absmiddle" or aligned == "middle" and css.get("vertical-align"):
                 drop = (height - letters.xHeight()) / 2
+            elif aligned == "middle":  # the attribute means the middle of the picture on the line
+                drop = height / 2
             elif aligned in ("bottom", "text-bottom"):
                 drop = letters.descent()
             if sizes:
@@ -2066,6 +2240,23 @@ class Reader(QDialog):
         if self.isVisible():  # not while opening: the saved place is still to be shown
             self.remember()
         self.page.setFocus()
+        self.coming = self.draw_ahead()
+        self.ahead.start()
+
+    def draw_ahead(self):
+        """Draw the formulas of the next section that has some, one at a time between other events. Hundreds of them take seconds."""
+        for chapter in range(self.page.chapter + 1, min(self.page.chapter + 4, len(self.book.chapters))):  # title pages have none
+            try:
+                names = re.findall(rf'src="({catalog.INLINE_MATH}\d+)"', self.book.html(chapter, True))
+                found = [self.book.resource(chapter, name) for name in names]
+            except Exception:  # a damaged section says so when it is opened
+                found = []
+            yield True
+            for formula in found:
+                drawn_formula(formula)
+                yield True
+            if found:
+                return
 
     def leave_trail(self):
         """Remember this place, before a jump elsewhere."""
@@ -2120,7 +2311,7 @@ class Reader(QDialog):
         text.ensurePolished()
         text.letters *= (width - 34) / text.column()  # as wide as the bubble
         text.AFTER_CAPTION = 4
-        text.typeset(without_colors(catalog.styled(self.sketch(note, text), [], size)), True, False)
+        text.typeset(without_colors(catalog.styled(self.sketch(catalog.placed(note, self.book.rules(chapter)), text), [], size)), True, False)
         top = QTextBlockFormat()
         top.setTopMargin(0)
         QTextCursor(text.document()).mergeBlockFormat(top)

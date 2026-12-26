@@ -126,12 +126,27 @@ def meta_key(meta):
     return "|".join(words) if all(words) else None
 
 
-def read_picture(data, limit=None):
-    """Decode a picture from a book, scaled down to the limit. The image is null when it is not usable."""
+def picture_reader(data):
+    """A reader of the bytes of a picture, which knows its size before the picture is decoded."""
     buffer = QBuffer()
     buffer.setData(QByteArray(data))
     buffer.open(QIODevice.OpenModeFlag.ReadOnly)
     reader = QImageReader(buffer)
+    reader.buffer = buffer  # else it would be gone
+    return reader
+
+
+def picture_size(data):
+    """The size of a picture without decoding it. Empty when it is not usable."""
+    reader = picture_reader(data)
+    size = reader.size()
+    usable = bytes(reader.format().data()).decode() in PICTURES and size.width() * size.height() * 4 <= QImageReader.allocationLimit() * MB
+    return size if usable else QSize()
+
+
+def read_picture(data, limit=None):
+    """Decode a picture from a book, scaled down to the limit. The image is null when it is not usable."""
+    reader = picture_reader(data)
     if bytes(reader.format().data()).decode() not in PICTURES:
         return QImage()
     size = reader.size()
@@ -605,6 +620,7 @@ STYLES = {"text-align", "font-style", "font-weight", "font-variant", "font-size"
           "border", "border-style", "border-width", "background", "background-color",
           *(f"{space}-{side}" for space in ("margin", "padding") for side in ("top", "right", "bottom", "left"))}
 NORMAL = {"display", "vertical-align"}  # what Normalize leaves: hidden parts and raised numbers of notes
+PLACED = {"height", "width", "vertical-align"}  # of pictures, counted before the rest, see Reader.sketch
 SIZES = {"xx-small": 0.6, "x-small": 0.75, "small": 0.89, "medium": 1, "large": 1.2, "x-large": 1.5, "xx-large": 2}
 TAG_SIZES = {"h1": 1.8, "h2": 1.5, "h3": 1.25, "h4": 1.1, "h5": 1, "h6": 1, "small": 0.8, "big": 1.2, "table": 0.9}
 LISTS = {"none", "disc", "circle", "square", "decimal", "lower-alpha", "upper-alpha", "lower-roman", "upper-roman"}
@@ -889,6 +905,15 @@ def small_capitals(text, style):
     return "".join(pieces)
 
 
+def placed(text, rules):
+    """The text with the sizes of pictures and their places in the line, if the style sheets of the book set any, written into <img>.
+    It is a mark of ours, so that Qt places the others as before."""
+    wanted = [rule for rule in rules if re.search(r"(?i)(?<![\w-])(?:height|vertical-align)\s*:", rule[1])] if "<img" in text.lower() else []
+    if not any(rule[0][-1][0] in ("", "*", "img") for found in css_index(wanted, PLACED - {"width"}).values() for rule in found):
+        return text
+    return styled(text, rules, 16, PLACED)
+
+
 def styled(text, rules, size, wanted=STYLES, width=600):
     """The text of a chapter with the wanted styles of the book written into its elements for Qt, without hidden parts.
     size of the text and width of the column are in pixels. Colours and borders of the book are left out."""
@@ -963,7 +988,11 @@ def styled(text, rules, size, wanted=STYLES, width=600):
                 for name, value, important in found:
                     if (important, *weight) >= winners.get(name, ((-2,),))[0]:
                         winners[name] = (important, *weight), value
-            element.dress({name: value for name, (_, value) in winners.items()}, {d[0] for d in inline}, size, width)
+            winners = {name: value for name, (_, value) in winners.items()}
+            if wanted is not PLACED:
+                element.dress(winners, {d[0] for d in inline}, size, width)
+            elif tag == "img" and ("height" in winners or "vertical-align" in winners):
+                element.shift = "; ".join(f"{name}: {html.escape(value)}" for name, value in winners.items())
         stack[-1][3] = key[2:5]
         empty = tag in EMPTY or attributes.endswith("/")
         if empty and element.hidden:
@@ -987,6 +1016,8 @@ def styled(text, rules, size, wanted=STYLES, width=600):
             extra = f' align="{"left" if justified_heading else element.align}"'
         if wanted is STYLES and css:
             attributes = with_style(attributes, css)
+        elif wanted is PLACED:
+            extra, css = f' x-placed="{element.shift}"' if element.shift else "", ""
         elif element.shift:
             css = element.shift
             attributes = with_style(attributes, css)

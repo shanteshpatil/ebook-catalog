@@ -79,7 +79,7 @@ Open a book with **Read** in its details, with the right-click menu, or with `Ct
 
 ### Reading settings
 
-The **Aa** button opens the reading settings: page color, text size, line spacing, text width and font. They apply to all books, and a click outside them closes them. Until you pick a page color, the reader follows the colors of the app. **Publisher’s font** uses the fonts that come with the book.
+The **Aa** button opens the reading settings: page color, text size, line spacing, text width and font. They apply to all books, and a click outside them closes them. Until you pick a page color, the reader follows the colors of the app. Black formulas and line drawings take the color of the text; photos and colored pictures stay as they are. **Publisher’s font** uses the fonts that come with the book.
 
 **Moving through the book** switches between scrolling and turning whole pages. When turning pages, the arrows beside the text, `←` and `→`, the mouse wheel, `Space`, `Page Up` and `Page Down` turn a page and go on to the next section after the last one. `Home` and `End` go to the first and the last page of the section. The page numbers at the bottom count the pages of the section; they change with the size of the text and of the window.
 
