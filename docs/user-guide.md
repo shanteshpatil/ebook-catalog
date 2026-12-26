@@ -136,7 +136,7 @@ To use the list elsewhere, open the menu at the top right and choose **Export to
 | “File missing” on a book | The file was deleted, or its drive is disconnected. The book keeps its rating and notes, and the mark disappears when the file is back. A renamed or moved file is usually recognized. |
 | **Unreadable files** at the bottom | Click it to see which files and why. They are usually incomplete downloads. |
 | A wrong title or author | Correct it with the pencil in the book's details. |
-| A picture is missing in a book | The reader shows JPEG, PNG, GIF, WebP and BMP. It skips SVG drawings on purpose, because they can load other files. |
+| A picture is missing in a book | The reader shows JPEG, PNG, GIF, WebP, BMP and SVG. In SVG drawings it skips photos, filters and links to other files on purpose. When it cannot show a drawing, you see its description if the book has one. |
 | “The app is already running” | Look for its window on the taskbar. Only one can run at a time. |
 | An unexpected error | Details are in `errors.log`. The file can contain names and paths of your books, so check it before you send it to anyone. |
 

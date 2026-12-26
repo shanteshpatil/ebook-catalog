@@ -81,6 +81,8 @@ In `reader.py`, `Reader` is the window: panels, settings, moving through the boo
 3. `Reader.load()` adds the default look, the widths of pictures (`picture_sizes()`, `picture_rules()`) and the fonts of the book (`publisher_rules()`).
 4. `Page.typeset()` changes the finished document: headings, captions, pictures, lists, tables, alignment and line spacing.
 
+Drawings (SVG), which are often formulas, go through `Reader.sketch()` before the styles. `Epub.html()` has already put `<img src="inline-svg:N">` in place of those written right in the text. `safe_svg()` copies only known parts of a drawing, `sketch()` counts its size and how deep it stands under the line, and `Page.loadResource()` paints it when Qt asks for it. A drawing in black only takes the colour of the text; another one gets white paper on a dark page.
+
 Boxes and blocks with text flowing around them become tables with one cell, because Qt draws a line or a float around nothing else. A block floats only when a line of some 40 letters (`BESIDE`) fits next to it.
 
 `catalog.note()` decides whether a link leads to a note, and `Reader.show_note()` shows it in a bubble. EPUB 3 marks notes. Elsewhere the note has to begin with the number of the link, or be an item of a list while the number is raised. This keeps out indexes, contents and links back to the text. Only the first paragraph of a note marked by an anchor is shown.
@@ -94,12 +96,15 @@ Turning pages does not change the text. `Page.paginate()` cuts the finished docu
 - Qt lays out a long text bit by bit. Changing a paragraph before it has finished can leave the end of the section invisible, so call `documentSize()` first, as `Page.fit()` does. The scroll bar ends too early for the same reason; go to a place with `Page.scroll_to()`.
 - Make changes to the document inside one edit block. Otherwise Qt lays out the whole text after each of them.
 - It takes `justify` only from the `align` attribute, and lengths in CSS only in pixels.
+- It cannot place a picture at a given height in the line. With `AlignBaseline` it stands as deep under the line as the font of its character goes, so `sketch()` finds the font size that fits the depth. The other alignments move it when the line holds something taller.
+- It does not know `display: block` on a `<span>`, which books use for formulas on a line of their own; `styled()` ends the paragraph and begins another after it.
+- Its SVG leaves out a drawing inside a drawing; `safe_svg()` turns it into a `symbol`.
 - It forgets the bottom margin of `div` and `blockquote`; `styled()` hands it to the next element.
 - It knows neither `display: none` nor small capitals that look right; `styled()` cuts out the first and builds the second.
 
 ## Rules worth keeping
 
-- **Books are untrusted.** Limit the unpacked size (`zip_read`), decode pictures only with `read_picture`, show text from books only through `label()` or escaped. The reader never loads anything from disk or the network.
+- **Books are untrusted.** Limit the unpacked size (`zip_read`), decode pictures only with `read_picture` and drawings with `safe_svg`, show text from books only through `label()` or escaped. The reader never loads anything from disk or the network.
 - **No regular expression may slow down with the square of the text.** Use `[^<>]` instead of `[^>]` in tags; `test_endless_tags_do_not_freeze` checks this.
 - **User data comes first.** A scan must never lose ratings or notes. The `DataSafety` tests cover this.
 - **Dialogs are shown with `run()`,** which frees them after closing.

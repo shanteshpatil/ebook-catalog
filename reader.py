@@ -1,6 +1,8 @@
 """The reader: the text of a book on the page and the window around it."""
 import bisect
+import collections
 import contextlib
+import functools
 import html
 import itertools
 import math
@@ -12,6 +14,7 @@ from PySide6.QtCore import (QEasingCurve, QEvent, QLocale, QMargins, QPoint, QRe
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontInfo, QFontMetricsF, QIcon, QImage, QKeySequence,
                            QPainter, QPixmap, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument,
                            QTextFormat, QTextFrameFormat, QTextLength, QTextListFormat, QTextTable)
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter,
                                QStackedLayout, QStyledItemDelegate, QTextBrowser, QTextEdit, QToolButton, QTreeWidget,
@@ -53,6 +56,41 @@ def finder(wanted):
     return re.compile(r"\s+".join("\xad?".join(map(re.escape, word)) for word in flat(wanted).split()))
 
 
+# An SVG from the book as it goes on the page, in pixels. room is the size of the whole picture and top the empty space above
+# the drawing: the picture has whole pixels of the screen, or Qt would resample it and lose thin lines. One set in the line,
+# usually a formula, has the size of a font in letters: Qt puts it as deep under the line as that font goes. fixed says that
+# the book gave the size.
+Sketch = collections.namedtuple("Sketch", "drawing width height top room letters fixed")
+
+
+def picture_size(image):
+    """Width and height on the page; a drawing has more pixels for a sharp screen."""
+    size = image.deviceIndependentSize() if isinstance(image, QImage) else QSize(0, 0)
+    return size.width(), size.height()
+
+
+def paint_sketch(sketch, look, ratio, column):
+    """The drawing as a picture for the page. ratio is how many pixels of the screen make one of the page."""
+    width, height = sketch.room
+    if not sketch.fixed:
+        ratio *= max(1, column / width)  # the style of the book can enlarge it
+    ratio = min(ratio, math.sqrt(16e6 / (width * height)))
+    image = QImage(max(1, round(width * ratio)), max(1, round(height * ratio)), QImage.Format.Format_ARGB32_Premultiplied)
+    dark = QColor(look["page"]).lightness() < 128
+    image.fill(QColor("white") if dark and not sketch.drawing.plain else Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.scale(ratio, ratio)
+    QSvgRenderer(sketch.drawing.data).render(painter, QRectF(0, sketch.top, sketch.width, sketch.height))
+    if sketch.drawing.plain:
+        painter.resetTransform()
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        painter.fillRect(image.rect(), QColor(look["text"]))
+    painter.end()
+    image.setDevicePixelRatio(ratio)
+    return image
+
+
 class Page(QTextBrowser):
     """Shows book text. Images come from the open book only, never from disk or the network."""
     zoomed = Signal(int)
@@ -79,6 +117,7 @@ class Page(QTextBrowser):
     captions = headings = ()  # cursors in the captions under pictures and in the big text of headings
     alignment = None  # of the usual text: "left", "justify", or as the book has it
     look = colors
+    sketches = {}  # the drawings of the section by the names that they have in its text
     credits = ()  # (cursor, width of the picture, its limit) of the short lines at the left edge of a picture
 
     def __init__(self, **options):
@@ -143,9 +182,10 @@ class Page(QTextBrowser):
                         if look.isImageFormat() else None
                     cursor = QTextCursor(document)
                     cursor.setPosition(parts.fragment().position())
-                    if isinstance(image, QImage) and image.width() and not cursor.currentTable():
+                    width, height = picture_size(image)
+                    if width and not cursor.currentTable():
                         cursor.setPosition(cursor.position() + 1, QTextCursor.MoveMode.KeepAnchor)
-                        self.pictures.append((cursor, image.width(), image.height(), look.toImageFormat()))
+                        self.pictures.append((cursor, width, height, look.toImageFormat()))
                     parts += 1
                 block = block.next()
         captions = {cursor.blockNumber() for cursor in self.captions}
@@ -342,6 +382,8 @@ class Page(QTextBrowser):
             self.zoomed.emit(steps) if zoom else self.leafed.emit(-1 if steps > 0 else 1)
 
     def loadResource(self, kind, url):
+        if sketch := self.sketches.get(url.toString()):
+            return paint_sketch(sketch, self.look, self.devicePixelRatioF(), self.column())
         if self.book and kind == QTextDocument.ResourceType.ImageResource.value:
             try:
                 data = self.book.resource(self.chapter, url.toString(QUrl.ComponentFormattingOption.FullyEncoded))
@@ -602,7 +644,14 @@ class Page(QTextBrowser):
             block = block.next()
         for first, last, picture, alone in reversed(found):  # from the end, so that the positions stay true
             image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(picture.name()))
-            width, height = (image.width(), image.height()) if isinstance(image, QImage) else (0, 0)
+            width, height = picture_size(image)
+            sketch = self.sketches.get(picture.name())
+            in_line = bool(sketch and sketch.letters)
+            if in_line:
+                picture.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignBaseline)
+                picture.setFontFamilies(self.font().families())
+                picture.setProperty(QTextFormat.Property.FontPixelSize.value, sketch.letters)
+                picture.clearProperty(QTextFormat.Property.FontSizeAdjustment.value)
             sizes = QTextFormat.Property.ImageWidth.value, QTextFormat.Property.ImageHeight.value
             shares = [size for size in sizes if picture.doubleProperty(size) < 0]  # Qt cannot read percents, load takes care of the width
             for size in shares:
@@ -617,7 +666,7 @@ class Page(QTextBrowser):
                 picture.clearProperty(QTextFormat.Property.ImageHeight.value)
             elif not width and picture.width() and not picture.height():
                 picture.setHeight(16)  # the file is missing and Qt would make the place for it endlessly high
-            if given or exact or shares:
+            if given or exact or shares or in_line:
                 cursor = QTextCursor(document)
                 cursor.setPosition(first)
                 cursor.setPosition(last, QTextCursor.MoveMode.KeepAnchor)
@@ -638,7 +687,7 @@ class Page(QTextBrowser):
                         cursor.setPosition(start + blank.start())
                         cursor.setPosition(start + blank.end(), QTextCursor.MoveMode.KeepAnchor)
                         cursor.removeSelectedText()
-            elif min(width, height) * min(1, picture.maximumWidth().value(self.column()) / max(1, width)) >= self.BIG_PICTURE:
+            elif not in_line and min(width, height) * min(1, picture.maximumWidth().value(self.column()) / max(1, width)) >= self.BIG_PICTURE:
                 self.own_line(first, last)
 
     def find_captions(self):
@@ -696,7 +745,7 @@ class Page(QTextBrowser):
                 if credit:
                     shape = picture.begin().fragment().charFormat().toImageFormat()
                     image = self.document().resource(QTextDocument.ResourceType.ImageResource.value, QUrl(shape.name()))
-                    self.credits.append((cursor, shape.width() or (image.width() if isinstance(image, QImage) else 0), shape.maximumWidth()))
+                    self.credits.append((cursor, shape.width() or picture_size(image)[0], shape.maximumWidth()))
 
     def own_line(self, first, last):
         """Split the paragraph around the picture between the two positions."""
@@ -1671,6 +1720,7 @@ class Reader(QDialog):
     def load(self):
         own, chapter = self.settings.get("reader_font") != PUBLISHER, self.page.chapter
         normalize = self.settings.get("reader_normalize", True)
+        self.page.sketches = {}
         rules = f"a {{ color: {self.look['accent']}; }}\nimg {{ max-width: 100%; }}\nfigcaption {{ font-size: small; }}\n"
         indent, found = round(catalog.QUOTE * self.page.size_), []
         rules += (f"blockquote {{ margin: 12px {indent}px; }}\nli {{ margin-bottom: {0.35 * self.page.size_:.0f}px; }}\n"
@@ -1681,6 +1731,7 @@ class Reader(QDialog):
                       f"margin-top: {above}px; margin-bottom: {below}px; }}\n")
         try:
             text, found = self.book.html(chapter, normalize), self.book.rules(chapter)
+            text = self.sketch(text)
             text = catalog.styled(text, found, self.page.size_, catalog.NORMAL if normalize else catalog.STYLES, self.page.column())
             if normalize or not found:  # else catalog.styled does it
                 cells = ", ".join(["table", *(f"td h{level}" for level in range(1, 7))])
@@ -1706,6 +1757,75 @@ class Reader(QDialog):
         self.page.typeset(without_colors(text, fonts=own), normalize, bool(found) and not normalize)
         self.simple = None
         self.mark_hits()
+
+    def sketch(self, text):
+        """Get the SVG pictures of the section ready for the page. One that cannot be drawn leaves its description."""
+        letters, column, size, known, names = QFontMetricsF(self.page.font()), self.page.column(), self.page.size_, {}, {}
+        units = {"": 1, "px": 1, "pt": 4 / 3, "pc": 16, "in": 96, "cm": 96 / 2.54, "mm": 9.6 / 2.54,
+                 "em": size, "rem": size, "ex": letters.xHeight()}
+
+        @functools.cache
+        def descent(big):
+            font = QFont(self.page.font())
+            font.setPixelSize(big)
+            return QFontMetricsF(font).descent()
+
+        def pixels(value):
+            match = re.fullmatch(r"([+-]?(?:\d+\.?\d*|\.\d+))([a-z]*)", value.strip().lower())
+            return float(match[1]) * units[match[2]] if match and match[2] in units else None
+
+        def drawing(source):
+            try:
+                found = catalog.safe_svg(self.book.resource(self.page.chapter, source))
+                return found if QSvgRenderer(found.data).isValid() else None
+            except Exception:  # damaged, missing or made to freeze the reader
+                return None
+
+        def place(tag):
+            source = html.unescape(catalog.attribute(tag[0], "src"))
+            if not source.startswith(catalog.INLINE_SVG) and not re.search(r"(?i)\.svg(?:[?#]|$)", source):
+                return tag[0]
+            if source not in known:
+                known[source] = drawing(source)
+            if not (svg := known[source]):
+                about = catalog.attribute(tag[0], "alt") or catalog.attribute(tag[0], "data-tex")
+                return html.escape(html.unescape(about)) or tag[0]
+            style = html.unescape(catalog.attribute(tag[0], "style"))
+            css = {name: value for name, value, _ in catalog.declarations(style)}
+            width, height = (pixels(css.get(side) or catalog.attribute(tag[0], side)) for side in ("width", "height"))
+            own = pixels(svg.width) or 0, pixels(svg.height) or 0
+            box = svg.box or (own if all(own) else (300, 150))
+            fixed, shape = bool(width or height), box[0] / box[1]
+            if not fixed:
+                width, height = own
+            width = width or (height * shape if height else column)
+            height = height or width / shape
+            aligned, drop = css.get("vertical-align", ""), None
+            if (raised := pixels(aligned)) is not None:
+                drop = -raised
+            elif aligned == "middle":
+                drop = (height - letters.xHeight()) / 2
+            elif aligned in ("bottom", "text-bottom"):
+                drop = letters.descent()
+            if width > column:
+                width, height, drop = column, height * column / width, drop and drop * column / width
+            width, height, pad, big = max(width, 1), max(height, 1), 0, 0
+            if drop is not None:
+                drop, big = min(drop, height), 1
+                while (deep := descent(big)) < drop:
+                    big = max(big + 1, int(big * drop / max(deep, 1)) - 1)
+                pad = deep - drop
+            ratio = self.page.devicePixelRatioF()
+            room = tuple(math.ceil(side * ratio - 0.01) / ratio for side in (width, height + pad))
+            sketch = Sketch(svg, width, height, max(room[1] - height - pad, 0), room, big, fixed)
+            name = names.setdefault((source, *sketch[1:]), f"sketch:{len(names)}")
+            self.page.sketches[name] = sketch
+            kept = re.sub(r"""(?i)(?<![\w:-])src\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)""", "", tag[0][4:].rstrip("/>"))
+            if fixed:
+                kept = re.sub(r"""(?i)(?<![\w:-])(?:width|height)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)""", "", kept)
+                kept = re.sub(r"(?i)(?<![\w-])(?=(?:width|height)\s*:)", "x-", kept) + f' width="{room[0]:.4f}"'
+            return f'<img src="{name}"{re.sub(r"(?i)(?<![\w-])(?=vertical-align)", "x-", kept)}>'
+        return re.sub(r"(?i)<img\b[^<>]*>", place, text)
 
     def picture_sizes(self, text):
         """Widths written right in the pictures."""

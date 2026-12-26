@@ -40,7 +40,7 @@ COVER_SIZE = QSize(330, 480)
 COVER_NAMES = ("cover.jpg", "cover.jpeg", "cover.png")
 MAX_COVER = 30 << 20
 PDF_TIMEOUT = 30
-PICTURES = ("jpeg", "png", "gif", "webp", "bmp")  # not SVG: it can load other files, even from the network
+PICTURES = ("jpeg", "png", "gif", "webp", "bmp")  # not SVG: it can load other files, so it goes through safe_svg
 CAPTION = re.compile("(?i)caption|credit")  # in class names
 IN_APP = ("epub", "mobi", "azw")  # formats the reader shows
 MATH = re.compile(r"(?i)<(?:\w+:)?math\b")
@@ -155,6 +155,131 @@ def make_cover(data):
     return bytes(out.data()) if image.save(out, "JPG", 85) else None
 
 
+# ── Drawings (SVG) ────────────────────────────────────────────────────────
+
+SVG_TAGS = {"svg", "g", "defs", "symbol", "use", "switch", "a", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+            "text", "tspan", "linearGradient", "radialGradient", "stop", "marker", "style"}  # no pictures, filters or animations
+SVG_MOST = 200_000  # elements drawn, counting repeated ones each time
+Drawing = collections.namedtuple("Drawing", "data width height box plain")
+INLINE_SVG = "inline-svg:"  # stands in front of the number of a drawing written right in the text
+
+
+def safe_svg(data):
+    """A drawing from a book with only the parts that cannot reach outside of it or freeze the app.
+    width and height are as written and can be empty, box is (width, height) of the drawn area or None.
+    plain is a drawing in black only, usually a formula, which can take the colour of the text."""
+    root, colours, ids, count = ET.fromstring(data), set(), {}, 0
+    if local(root) != "svg":
+        raise ValueError("not an SVG")
+
+    def inside(css):
+        """Whether the value of an attribute or a style sheet leads only to other parts of the drawing."""
+        return "\\" not in css and "@" not in css and not re.search(r"""(?i)url\(\s*["']?\s*(?!["'#\s])""", css)
+
+    def view(element):
+        numbers = re.findall(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", attr(element, "viewBox"))
+        box = [float(number) for number in numbers]
+        return box if len(box) == 4 and box[2] > 0 and box[3] > 0 else None
+
+    def copy(old, depth):
+        nonlocal count
+        count += 1
+        if depth > 100 or count > SVG_MOST:
+            raise ValueError("the drawing is too complicated")
+        new = ET.Element(local(old))
+        new.text, new.tail = old.text, old.tail
+        for name, value in old.attrib.items():
+            name = name.rsplit("}", 1)[-1]
+            if inside(value) and not name.lower().startswith("on") and (name != "href" or value.startswith("#")):
+                new.set(name, value)
+                if name in ("fill", "stroke", "color", "stop-color"):
+                    colours.add(value.strip().lower())
+        styles = new.get("style", "") if new.tag != "style" else new.text or ""
+        if new.tag == "style" and not inside(styles):
+            new.text = styles = ""
+        colours.update(c.strip().lower() for c in re.findall(r"(?i)(?<![\w-])(?:fill|stroke|color|stop-color)\s*:\s*([^;{}!]+)", styles))
+        new.extend(copy(child, depth + 1) for child in old if local(child) in SVG_TAGS)
+        if new.tag == "svg" and depth:  # Qt skips a drawing in a drawing, such as the parts of a tall bracket
+            place = {name: new.attrib.pop(name) for name in ("x", "y") if name in new.attrib}
+            if view(old):
+                new.tag = "symbol"
+                new.set("id", name := f"nested-{count}")
+                place.update({side: new.get(side) for side in ("width", "height") if side in new.attrib})
+                whole = ET.Element("g")
+                whole.extend([new, use := ET.Element("use", {"href": "#" + name, **place})])
+                whole.tail, new.tail, use.tail = new.tail, None, None
+                ids[name] = new
+                return whole
+            numbers = [re.match(r"-?[\d.]+|$", place.get(side, "0"))[0] or 0 for side in ("x", "y")]
+            new.tag, new.attrib = "g", {**new.attrib, "transform": f"translate({numbers[0]} {numbers[1]})"}
+        if new.get("id"):
+            ids.setdefault(new.get("id"), new)
+        return new
+
+    known, weighing = {}, set()
+
+    def weight(element, depth=0):
+        """How much there is to draw. Parts that repeat other repeated parts could grow without end."""
+        if element in known:
+            return known[element]
+        if element in weighing or depth > 200:
+            raise ValueError("the drawing repeats itself")
+        weighing.add(element)
+        total = 1 + len(element.get("d", "")) // 200 + sum(weight(child, depth + 1) for child in element)
+        if element.tag == "use" and (target := ids.get(element.get("href", "")[1:])) is not None:
+            total += weight(target, depth + 1)
+        weighing.remove(element)
+        known[element] = total
+        return total
+
+    new, box = copy(root, 0), view(root)
+    if weight(new) > SVG_MOST:
+        raise ValueError("the drawing is too complicated")
+    width, height = new.attrib.pop("width", ""), new.attrib.pop("height", "")
+    if not box and all(re.fullmatch(r"\d+(?:\.\d+)?(?:px)?", side) and float(side.removesuffix("px")) for side in (width, height)):
+        box = [0, 0, float(width.removesuffix("px")), float(height.removesuffix("px"))]
+        new.set("viewBox", " ".join(map(str, box)))
+    new.set("xmlns", "http://www.w3.org/2000/svg")
+    black = {"none", "currentcolor", "black", "#000", "#000000", "inherit", "transparent", "rgb(0,0,0)", "rgb(0, 0, 0)", "rgb(0%,0%,0%)"}
+    return Drawing(ET.tostring(new), width, height, box and tuple(box[2:]), colours <= black)
+
+
+def inline_drawings(text):
+    """The text of a chapter with <img> in place of each drawing written right in it, and [the drawings].
+    One that only wraps a picture, usually the cover, stays; body_html takes the picture out."""
+    out, found, last, depth, start = [], [], 0, 0, None
+    for tag in re.finditer(r"<(/?)(?:[\w-]+:)?svg(?=[\s/>])([^<>]*)>", text):
+        if not tag[1]:
+            depth += not tag[2].endswith("/")
+            start = start or tag
+            if depth:
+                continue
+        elif start:
+            depth -= 1
+        if depth or not start:
+            continue
+        svg = text[start.start():tag.end()]
+        if not re.search(r"<(?:[\w-]+:)?image\b", svg):
+            label = attribute(start[2], "aria-label") or clean(re.sub(r"<[^<>]*>", "", (
+                re.search(r"<(?:[\w-]+:)?title\b[^<>]*>([^<>]*)<", svg) or ["", ""])[1])) or ""
+            kept = "".join(f' {name}="{value.replace(chr(34), "&quot;")}"' for name, value in (
+                *((name, attribute(start[2], name)) for name in ("id", "class", "style")), ("alt", label)) if value)
+            out += [text[last:start.start()], f'<img src="{INLINE_SVG}{len(found)}"{kept}/>']
+            found.append(svg)
+            last = tag.end()
+        start = None
+    return "".join(out) + text[last:], found
+
+
+def inline_svg(svg):
+    """A drawing cut out of a chapter as a document of its own, with the names that the chapter declares around it."""
+    head = re.match(r"<[^<>]*?(?=/?>)", svg)[0]
+    names = set(re.findall(r"[<\s/]([A-Za-z][\w.-]*):[A-Za-z]", svg)) - {"xml", "xmlns"}
+    missing = "".join(f' xmlns:{name}="x-{name}"' for name in sorted(names) if f"xmlns:{name}" not in head)
+    svg = re.sub(r"&(?!(?:amp|lt|gt|quot|apos|#\w+);)\w+;", lambda entity: html.unescape(entity[0]), svg)
+    return (head + missing + svg[len(head):]).encode()
+
+
 # ── ZIP based formats (EPUB, DOCX) ────────────────────────────────────────
 
 def zip_read(archive, name, limit):
@@ -181,6 +306,8 @@ def from_right(language):
 
 
 class Epub:
+    drawn = None, []  # a chapter and the drawings written right in it
+
     def __init__(self, path):
         self.zip = zipfile.ZipFile(path)
         try:
@@ -327,7 +454,7 @@ class Epub:
         return [(tr("Část {}").format(i + 1), i, "", 0) for i in range(len(self.chapters))]
 
     def html(self, index, normalize=False):
-        text = body_html(self.text(index))
+        text = body_html(inline_drawings(self.text(index))[0])
         return without_blank_note(text) if normalize else text
 
     def text(self, index):
@@ -385,6 +512,10 @@ class Epub:
         return [self.zip.getinfo(name).file_size for name in self.chapters]
 
     def resource(self, index, url):
+        if url.startswith(INLINE_SVG):
+            if self.drawn[0] != index:
+                self.drawn = index, inline_drawings(self.text(index))[1]
+            return inline_svg(self.drawn[1][int(url.removeprefix(INLINE_SVG))])
         name = self.locate(self.chapters[index], url)
         return zip_read(self.zip, name, 30 * MB) if name else None
 
@@ -497,6 +628,7 @@ class Element:
         self.above, self.below = ABOVE.get(tag, 0), ABOVE.get(tag, 0)  # space in pixels
         self.rule = None  # width of a line, as an attribute
         self.gap = False  # an invisible line
+        self.breaks = False  # a <span> that the book makes a block, usually with a formula
         self.shift = ""  # style of raised or lowered text
         self.beside = parent.beside if parent else 0  # width of the block that text flows around, in pixels
         self.smallest = 0.8 if tag == "table" else parent.smallest if parent else 0.7
@@ -533,6 +665,7 @@ class Element:
         parent, css = self.parent, []
         self.root, self.raised = parent.root, parent.raised
         self.hidden = found.get("display") == "none" and self.tag != "body"
+        self.breaks = found.get("display") == "block" and self.tag == "span" and parent.tag == "p"
         # sizes
         self.scale, value = parent.scale * TAG_SIZES.get(self.tag, 1), found.get("font-size", "")
         if value in ("smaller", "larger"):
@@ -730,6 +863,7 @@ def styled(text, rules, size, wanted=STYLES, width=600):
     classes, names = {c for part in parts for c in part[1]}, {part[2] for part in parts}
     siblings = any("+" in rule[0] for found in index.values() for rule in found)
     known, out, work = {}, [], 0
+    paragraph, tail = 0, ""  # where in out the last <p> begins, and one that goes on after a block inside it
     below = 0  # space under an element that just ended; Qt forgets it, so the next one gets it above
     stack = [[Element(None, None, ""), "", 0, None]]  # element, tag, where it starts in out, the child before
     for piece in re.finditer(r"<(/?)([A-Za-z][\w:-]*+)([^<>]*+)>|[^<]++|<", text):
@@ -747,6 +881,12 @@ def styled(text, rules, size, wanted=STYLES, width=600):
             if at:
                 if any(s[0].box for s in stack[at:]):
                     out.append(END_BOX)
+                if stack[at][0].breaks and not any(s[0].hidden for s in stack):
+                    out[-1] = "</div>"
+                    paragraph = len(out)
+                    out.append(tail)
+                elif tag == "p" and tail and out[paragraph] == tail and not "".join(out[paragraph + 1:-1]).strip():
+                    out[paragraph] = out[-1] = ""  # nothing follows the block
                 hidden = next((s[2] for s in stack[at:at + 1] if s[0].hidden), None)
                 if tag in ("div", "blockquote") and hidden is None:
                     below = max(below, stack[at][0].below)
@@ -825,6 +965,16 @@ def styled(text, rules, size, wanted=STYLES, width=600):
             for entry in stack[around:]:
                 entry[2] += 1
             continue
+        if element.breaks and not any(s[0].hidden for s in stack):
+            if not "".join(out[paragraph + 1:]).strip() and not re.search(r"(?i)\s(?:id|name)\s*+=", out[paragraph]):
+                out[paragraph] = ""  # nothing stands before the block
+            else:
+                out.append("</p>")
+            space = f"margin-top: {0.5 * size:.0f}px; margin-bottom: {0.5 * size:.0f}px"
+            whole = f'<div align="{element.align or "left"}"' + with_style(re.sub(r"(?i)(?<![\w:-])align\s*+=", "x-align=", attributes), f"{css}; {space}" if css else space) + ">"
+        elif tag == "p":
+            paragraph = len(out)
+            tail = "<p" + with_style(re.sub(r"(?i)(?<![\w:-])(?:id|name)\s*+=", "x-id=", whole[2:-1]), "text-indent: 0px; margin-top: 0px") + ">"
         out.append(whole)
     if any(s[0].box for s in stack):
         out.append(END_BOX)
