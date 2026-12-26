@@ -2127,6 +2127,38 @@ class Windows(Base):
                 self.assertFalse(reader.page.sketches, tag)
                 reader.close()
 
+    def test_long_lines_of_code_wrap(self):
+        """They go on under their beginning, behind the number of the line, and never stick out of the page."""
+        words = "slovo(a, b) + " * 12
+        lines = ["kratky", words, "    " + words, "\t" + words, " 7   " + words, "x" * 300, " " * 200 + words]
+        code = f"<pre>{chr(10).join(lines)}</pre>"
+        make_epub(self.lib / "a.epub", body=f'<p>Text</p>{code}<div style="border: 1px solid">{code}</div><p>Text</p>')
+        for normalize, align in ((True, None), (False, "justify")):
+            self.cat.set("reader_normalize", normalize)
+            self.cat.set("reader_align", align)
+            reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+            reader.show()
+            qt.processEvents()
+            document, starts = reader.page.document(), []
+            self.assertEqual(document.toPlainText().count("\n".join(lines)), 2)
+            self.assertEqual(reader.page.horizontalScrollBar().maximum(), 0)
+            block = document.findBlockByNumber(1)
+            for text in lines:
+                self.assertEqual(block.text(), text)
+                layout = block.layout()
+                letter = QFontMetricsF(block.begin().fragment().charFormat().font()).horizontalAdvance(" ")
+                edge = block.blockFormat().leftMargin() + block.blockFormat().textIndent()
+                self.assertAlmostEqual(edge, 0, delta=1)
+                self.assertEqual(layout.lineCount() > 1, text != "kratky")
+                self.assertFalse(block.blockFormat().alignment() & Qt.AlignmentFlag.AlignJustify)
+                first = layout.lineAt(0)
+                begin = first.cursorToX(len(text) - len(text.lstrip(" \t7")))[0]
+                if layout.lineCount() > 1:
+                    starts.append(round((layout.lineAt(1).cursorToX(layout.lineAt(1).textStart())[0] - begin) / letter))
+                block = block.next()
+            self.assertEqual(starts[:5], [2] * 5)
+            reader.close()
+
     def test_name_of_a_table_stays_on_its_page(self):
         self.cat.set("reader_paged", True)
         table = '<table><caption>Tab. 1</caption><tr><th>Hlava</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>'

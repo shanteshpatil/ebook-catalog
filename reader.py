@@ -267,6 +267,7 @@ class Page(QTextBrowser):
     BIG_PICTURE = 100  # pixels; smaller ones are symbols and initials that belong into the line
     HEADING = 1.3  # line spacing of big text
     AFTER_CAPTION = 28  # pixels, against 12 between paragraphs
+    TAB = 4  # letters of code
     SPACING, SPACINGS = 1.5, (1.3, 1.5, 1.75, 2.0, 2.25, 2.5)
     size_, spacing = 18, SPACING  # height of the text in pixels and of its lines in multiples of it
     publisher = False  # every paragraph can have a font of its own
@@ -621,6 +622,7 @@ class Page(QTextBrowser):
         self.rule_tables()
         if self.alignment:
             self.align()
+        self.wrap_code()
         self.space_lines()
         changes.endEditBlock()
         self.fit()  # the credits need to know the width
@@ -781,6 +783,27 @@ class Page(QTextBrowser):
             if not (shape.alignment() & (side | Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignHCenter) or shape.headingLevel()
                     or shape.nonBreakableLines() or block.blockNumber() in others or cursor.currentTable()):
                 cursor.mergeBlockFormat(look)
+            block = block.next()
+
+    def wrap_code(self):
+        """A line of code wider than the column goes on under its beginning, a bit to the right, behind the number of the line.
+        Qt would let it run out of the page."""
+        block, column = self.document().begin(), self.column()
+        while block.isValid():
+            shape, parts = block.blockFormat(), block.begin()
+            if shape.nonBreakableLines() and not parts.atEnd():
+                letter = QFontMetricsF(parts.fragment().charFormat().font()).horizontalAdvance(" ")
+                start = re.match(r"\s*+(?:\d{1,4}[.:|]?\s++)?", block.text())[0]
+                hang = min(len(start.expandtabs(self.TAB)) + 2, max(2, int(0.4 * column / letter))) * letter
+                look = QTextBlockFormat()
+                look.setNonBreakableLines(False)
+                look.setLeftMargin(shape.leftMargin() + hang)
+                look.setTextIndent(shape.textIndent() - hang)
+                if shape.alignment() & Qt.AlignmentFlag.AlignJustify:
+                    look.setAlignment(Qt.AlignmentFlag.AlignLeft)
+                if "\t" in block.text():
+                    look.setTabPositions([QTextOption.Tab(at * self.TAB * letter, QTextOption.TabType.LeftTab) for at in range(1, 12)])
+                QTextCursor(block).mergeBlockFormat(look)
             block = block.next()
 
     def space_lines(self):
