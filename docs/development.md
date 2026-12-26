@@ -84,6 +84,8 @@ In `reader.py`, `Reader` is the window: panels, settings, moving through the boo
 
 Drawings (SVG), which are often formulas, go through `Reader.sketch()` before the styles. `Epub.html()` has already put `<img src="inline-svg:N">` in place of those written right in the text. `safe_svg()` copies only known parts of a drawing, `sketch()` counts its size and how deep it stands under the line, and `Page.loadResource()` paints it when Qt asks for it. A drawing in black only takes the colour of the text; another one gets white paper on a dark page.
 
+Pictures made of pixels, which can be formulas too, get ready in `on_page()`. `ink_of()` recognizes black lines on white or on nothing and these take the colour of the text without the paper. Photos, engravings, and pictures with colours or filled areas stay as they are, so when in doubt, it must say no: a negative of a face is worse than a white box. A small picture whose height or depth under the line comes from the book goes through `Reader.sketch()` like a drawing. `catalog.placed()` finds these sizes in the style sheets first and writes them into `<img>` as `x-placed`.
+
 Formulas in MathML take the same way as `<img src="inline-math:N">`. `formulas.draw()` turns one into SVG and says how deep it stands under the line. `tidy()` first makes a simpler tree of known elements only, because ziamath fails on some of the others and draws each row twice, so deep trees would take minutes. A formula that cannot be drawn leaves the picture named in its `altimg`, or else its `alttext`, or else its bare text. `formulas.known()` is the quick question behind the warning before a book opens.
 
 Boxes and blocks with text flowing around them become tables with one cell, because Qt draws a line or a float around nothing else. A block floats only when a line of some 40 letters (`BESIDE`) fits next to it.
@@ -113,6 +115,7 @@ Turning pages does not change the text. `Page.paginate()` cuts the finished docu
 - Its SVG leaves out a drawing inside a drawing; `safe_svg()` turns it into a `symbol`.
 - It forgets the bottom margin of `div` and `blockquote`; `styled()` hands it to the next element.
 - It knows neither `display: none` nor small capitals that look right; `styled()` cuts out the first and builds the second.
+- `constBits()` does not keep its `QImage` alive, so never call it on a temporary one.
 
 ## Rules worth keeping
 

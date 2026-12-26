@@ -18,7 +18,8 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PySide6.QtCore import (QBuffer, QEventLoop, QIODevice, QLocale, QPoint, QPointF, QSize, QTimer, QTranslator, QUrl,
                             Qt)
-from PySide6.QtGui import (QAccessible, QColor, QFont, QFontDatabase, QFontInfo, QFontMetricsF, QImage, QPixmapCache,
+from PySide6.QtGui import (QAccessible, QColor, QFont, QFontDatabase, QFontInfo, QFontMetricsF, QImage, QLinearGradient,
+                           QPainter, QPixmapCache,
                            QTextBlockFormat, QTextCursor, QTextDocument, QTextFormat, QTextLength, QWheelEvent)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QDialog, QLabel, QMessageBox, QPushButton, QTextBrowser,
@@ -2008,6 +2009,80 @@ class Windows(Base):
         shades = [shot.pixelColor(x, y).lightness() for x in range(middle - 50, middle + 50)]
         self.assertTrue(all(140 < shade < 200 for shade in shades), shades)
         reader.close()
+
+    def picture(self, paint, size=(400, 120), paper=None, form="PNG"):
+        image, buffer = QImage(*size, QImage.Format.Format_ARGB32), QBuffer()
+        image.fill(QColor(paper) if paper else Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.setFont(QFont("Literata", 40))
+        paint(painter)
+        painter.end()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, form)
+        return bytes(buffer.data())
+
+    def test_formula_in_pixels_has_the_colour_of_the_text(self):
+        """Black on white or on nothing. Photos and charts with colours stay as they are, only never black on black."""
+        def formula(painter):
+            painter.drawText(20, 80, "x = a + b")
+            painter.fillRect(20, 95, 300, 3, QColor("black"))
+
+        def photo(painter):
+            shades = QLinearGradient(0, 0, 400, 0)
+            shades.setColorAt(0, QColor("white"))
+            shades.setColorAt(1, QColor("black"))
+            painter.fillRect(0, 0, 400, 120, shades)
+
+        def chart(painter):
+            painter.fillRect(20, 20, 40, 100, QColor("#2a78c8"))
+            painter.fillRect(10, 110, 300, 3, QColor("black"))
+
+        def shape(painter):  # a filled one would be a negative
+            painter.fillRect(150, 30, 60, 60, QColor("black"))
+        look = {"page": "#1c1c1c", "text": "#e0e0e0"}
+        for paper, form in ((None, "PNG"), ("white", "PNG"), ("white", "JPG")):
+            shown = reader_module.on_page(catalog.read_picture(self.picture(formula, paper=paper, form=form)), look)
+            self.assertEqual(shown.pixelColor(2, 2).alpha(), 0, (paper, form))
+            self.assertGreater(shown.pixelColor(100, 96).alpha(), 240, (paper, form))
+            self.assertAlmostEqual(shown.pixelColor(100, 96).red(), 0xe0, delta=2)
+        for paint in (photo, chart, shape):
+            image = catalog.read_picture(self.picture(paint, paper="white"))
+            shown = reader_module.on_page(image, look)
+            self.assertEqual(shown.convertToFormat(QImage.Format.Format_ARGB32), image.convertToFormat(QImage.Format.Format_ARGB32), paint.__name__)
+        bare = catalog.read_picture(self.picture(chart))
+        self.assertEqual(reader_module.on_page(bare, look).pixelColor(2, 2).name(), "#ffffff")
+        self.assertIs(reader_module.on_page(bare, {"page": "#ffffff", "text": "#000000"}), bare)
+        light = catalog.read_picture(self.picture(lambda painter: painter.fillRect(20, 20, 40, 60, QColor("#ffcc00"))))
+        self.assertIs(reader_module.on_page(light, look), light)
+        for size in ((1, 1), (1, 300), (300, 1)):
+            for paper in ("white", "black", None):
+                reader_module.on_page(catalog.read_picture(self.picture(lambda painter: None, size, paper)), look)
+
+    def test_formula_in_pixels_stands_in_its_line(self):
+        """The height and the depth come from the style of the picture, a class, an element around it, or the old align."""
+        size = reader_module.Reader.SIZE
+        cases = (('<img src="f.png" style="height: 2em; vertical-align: -0.5em"/>', 2 * size, 0.5 * size),
+                 ('<img class="f" src="f.png"/>', 30, 8), ('<span class="m"><img src="f.png"/></span>', 24, 6),
+                 ('<img src="f.png" align="middle" width="100" height="30"/>', 30, 15))
+        css = ".f { height: 30px; vertical-align: -8px } span.m img { height: 24px; vertical-align: -6px } .big { height: 700px }"
+        files = [("O/f.png", self.picture(lambda painter: painter.drawText(20, 80, "x = a"))), ("O/s.css", css.encode())]
+        for normalize in (True, False):
+            self.cat.set("reader_normalize", normalize)
+            for tag, height, drop in cases:
+                make_epub(self.lib / "a.epub", body=f'<link rel="stylesheet" href="s.css"/><p>x {tag} x</p>', extra=files)
+                reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+                self.assertEqual(len(reader.page.sketches), 1, tag)
+                sketch = next(iter(reader.page.sketches.values()))
+                self.assertAlmostEqual(sketch.height, height, 3, tag)
+                self.assertAlmostEqual(sketch.drop, drop, 3, tag)
+                self.assertAlmostEqual(sketch.width, height * 400 / 120 if "width" not in tag else 100, 3, tag)
+                reader.close()
+            for tag in ('<img src="f.png"/>', '<img class="big" src="f.png"/>', '<img src="f.png" style="width: 50%; vertical-align: middle"/>',
+                        '<img src="gone.png" style="height: 2em"/>'):  # Qt places these
+                make_epub(self.lib / "a.epub", body=f'<link rel="stylesheet" href="s.css"/><p>x {tag} x</p>', extra=files)
+                reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+                self.assertFalse(reader.page.sketches, tag)
+                reader.close()
 
     def test_name_of_a_table_stays_on_its_page(self):
         self.cat.set("reader_paged", True)
