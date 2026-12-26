@@ -1,5 +1,6 @@
 """Run with: .venv\\Scripts\\python -m unittest"""
 import ast
+import bisect
 import hashlib
 import os
 import pathlib
@@ -1987,6 +1988,19 @@ class Windows(Base):
         self.assertTrue(name.blockFormat().alignment() & name.previous().blockFormat().alignment() & Qt.AlignmentFlag.AlignHCenter)
         reader.note.close()
         reader.close()
+
+    def test_name_of_a_table_stays_on_its_page(self):
+        self.cat.set("reader_paged", True)
+        table = '<table><caption>Tab. 1</caption><tr><th>Hlava</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>'
+        for lines in range(12, 24):
+            make_epub(self.lib / "a.epub", body="<p>Text</p>" * lines + table)
+            reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+            reader.show()
+            qt.processEvents()
+            page, document = reader.page, reader.page.document()
+            name, head = (document.find(text).block() for text in ("Tab. 1", "Hlava"))
+            self.assertEqual(bisect.bisect_right(page.marks, name.position()), bisect.bisect_right(page.marks, head.position()), lines)
+            reader.close()
 
     def test_number_of_an_equation_ends_its_line(self):
         f = "<math display='block'><mfrac><mi>a</mi><mi>b</mi></mfrac></math>"

@@ -239,7 +239,9 @@ class Page(QTextBrowser):
             lines, count = block.layout(), block.layout().lineCount()
             if block.text().strip() or block.blockFormat().hasProperty(QTextFormat.Property.BlockTrailingHorizontalRulerWidth.value):
                 y = layout.blockBoundingRect(block).top() - lines.boundingRect().top()
-                keep = block.blockNumber() in joined or block.blockFormat().headingLevel()
+                table = QTextCursor(block.next()).currentTable() if block.next().isValid() and len(block.text()) < 150 else None
+                named = table and table.rows() * table.columns() > 1 and QTextCursor(block).currentTable() != table  # the name of a table
+                keep = block.blockNumber() in joined or block.blockFormat().headingLevel() or named
                 for i in range(count):
                     line = lines.lineAt(i)
                     if line.height() < 1:
