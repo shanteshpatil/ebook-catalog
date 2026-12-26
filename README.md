@@ -69,4 +69,4 @@ Písma pod licenci MIT nespadají, mají SIL Open Font License 1.1:
 
 - Literata, Vollkorn a Source Sans 3: texty licencí a zdroje jsou ve složce [fonts](fonts).
 
-Knihovny nejsou součástí repozitáře, stáhnou se při instalaci: PySide6 (LGPL 3.0) a pypdfium2 (BSD 3-Clause, Apache 2.0 a licence součástí PDFium).
+Knihovny nejsou součástí repozitáře, stáhnou se při instalaci: PySide6 (LGPL 3.0), pypdfium2 (BSD 3-Clause, Apache 2.0 a licence součástí PDFium) a ziamath, ziafont a latex2mathml (MIT), které kreslí vzorce.

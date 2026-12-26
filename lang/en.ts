@@ -546,8 +546,8 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
         <translation>This book has a fixed page layout. The reader shows only its text and pictures, one below another.</translation>
     </message>
     <message>
-        <source>V knize jsou vzorce, které čtečka neumí. Třeba zlomek ½ se ukáže jako 12.</source>
-        <translation>This book has formulas the reader cannot show. A fraction such as ½ appears as 12.</translation>
+        <source>V knize jsou vzorce, které čtečka neumí nakreslit. Místo nich ukáže jen text, třeba 12 místo zlomku ½.</source>
+        <translation>This book has formulas the reader cannot draw. It shows only their text, such as 12 instead of the fraction ½.</translation>
     </message>
     <message>
         <source>Kniha se čte zprava doleva. Stránky a šipky tu ale jdou zleva doprava.</source>

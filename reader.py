@@ -2,7 +2,6 @@
 import bisect
 import collections
 import contextlib
-import functools
 import html
 import itertools
 import math
@@ -22,6 +21,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFra
 
 import catalog
 from catalog import tr
+import formulas
 from theme import ASSETS, colors, icon, icon_button, load_fonts, PAGES, SANS, SERIF, STYLE
 from widgets import (animations_enabled, cover_pixmap, draw_progress, explain, folded, Heading, label, message,
                      show_stars, star_buttons)
@@ -59,8 +59,8 @@ def finder(wanted):
 # An SVG from the book as it goes on the page, in pixels. room is the size of the whole picture and top the empty space above
 # the drawing: the picture has whole pixels of the screen, or Qt would resample it and lose thin lines. One set in the line,
 # usually a formula, has the size of a font in letters: Qt puts it as deep under the line as that font goes. fixed says that
-# the book gave the size.
-Sketch = collections.namedtuple("Sketch", "drawing width height top room letters fixed")
+# the book gave the size. drop is how deep it should stand, or None.
+Sketch = collections.namedtuple("Sketch", "drawing width height drop top room letters fixed")
 
 
 def picture_size(image):
@@ -410,6 +410,30 @@ class Page(QTextBrowser):
         changes.endEditBlock()
         self.fit()  # the credits need to know the width
 
+    def fit_sketch(self, drawing, width, height, drop, fixed):
+        """A drawing with this size and depth under the line made ready for the page."""
+        width, height, pad, letters, font = max(width, 1), max(height, 1), 0, 0, QFont(self.font())
+
+        def descent(size):
+            font.setPixelSize(size)
+            return QFontMetricsF(font).descent()
+        if drop is not None:
+            wanted, letters = min(drop, height), 1
+            while (deep := descent(letters)) < wanted:
+                letters = max(letters + 1, int(letters * wanted / max(deep, 1)) - 1)
+            pad = deep - wanted
+        ratio = self.devicePixelRatioF()
+        room = tuple(math.ceil(side * ratio - 0.01) / ratio for side in (width, height + pad))
+        return Sketch(drawing, width, height, drop, max(room[1] - height - pad, 0), room, letters, fixed)
+
+    def scaled_sketch(self, name, size):
+        """The name of the same drawing for letters of another size, such as those of a heading."""
+        sketch, scale, new = self.sketches[name], size / self.size_, f"{name}@{size}"
+        if new not in self.sketches:
+            scale = min(scale, self.column() / sketch.width)
+            self.sketches[new] = self.fit_sketch(sketch.drawing, sketch.width * scale, sketch.height * scale, sketch.drop * scale, True)
+        return new
+
     def settle_sizes(self, styled):
         """Qt lets its own size of a heading win over the one in pixels, unless it is taken away. In a text styled by
         the book pixels win everywhere, elsewhere <font> and <small> in a heading keep their size."""
@@ -643,10 +667,13 @@ class Page(QTextBrowser):
                 parts += 1
             block = block.next()
         for first, last, picture, alone in reversed(found):  # from the end, so that the positions stay true
-            image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(picture.name()))
-            width, height = picture_size(image)
             sketch = self.sketches.get(picture.name())
             in_line = bool(sketch and sketch.letters)
+            if in_line and sketch.fixed and abs((size := QFontInfo(picture.font()).pixelSize()) - self.size_) > 1:
+                picture.setName(self.scaled_sketch(picture.name(), size))
+                picture.setWidth(self.sketches[picture.name()].room[0])
+            image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(picture.name()))
+            width, height = picture_size(image)
             if in_line:
                 picture.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignBaseline)
                 picture.setFontFamilies(self.font().families())
@@ -1761,35 +1788,37 @@ class Reader(QDialog):
     def sketch(self, text):
         """Get the SVG pictures of the section ready for the page. One that cannot be drawn leaves its description."""
         letters, column, size, known, names = QFontMetricsF(self.page.font()), self.page.column(), self.page.size_, {}, {}
+        em = letters.xHeight() / formulas.X_HEIGHT  # size of a formula whose letters are as high as those around it
         units = {"": 1, "px": 1, "pt": 4 / 3, "pc": 16, "in": 96, "cm": 96 / 2.54, "mm": 9.6 / 2.54,
                  "em": size, "rem": size, "ex": letters.xHeight()}
-
-        @functools.cache
-        def descent(big):
-            font = QFont(self.page.font())
-            font.setPixelSize(big)
-            return QFontMetricsF(font).descent()
 
         def pixels(value):
             match = re.fullmatch(r"([+-]?(?:\d+\.?\d*|\.\d+))([a-z]*)", value.strip().lower())
             return float(match[1]) * units[match[2]] if match and match[2] in units else None
 
         def drawing(source):
+            """The drawing, and for a formula also its width, height and depth in multiples of the size of its letters."""
             try:
-                found = catalog.safe_svg(self.book.resource(self.page.chapter, source))
-                return found if QSvgRenderer(found.data).isValid() else None
+                data, sizes = self.book.resource(self.page.chapter, source), ()
+                if source.startswith(catalog.INLINE_MATH):
+                    data, *sizes = formulas.draw(data, catalog.is_block(data))
+                found = catalog.safe_svg(data)
+                return (found, *sizes) if QSvgRenderer(found.data).isValid() else None
             except Exception:  # damaged, missing or made to freeze the reader
                 return None
 
         def place(tag):
             source = html.unescape(catalog.attribute(tag[0], "src"))
-            if not source.startswith(catalog.INLINE_SVG) and not re.search(r"(?i)\.svg(?:[?#]|$)", source):
+            if not source.startswith((catalog.INLINE_SVG, catalog.INLINE_MATH)) and not re.search(r"(?i)\.svg(?:[?#]|$)", source):
                 return tag[0]
             if source not in known:
                 known[source] = drawing(source)
-            if not (svg := known[source]):
+            if not known[source]:
+                if spare := catalog.attribute(tag[0], "altimg"):
+                    return re.sub(r"(?i)<img\b[^<>]*>", place, f'<img src="{spare}" alt="{catalog.attribute(tag[0], "alt")}">')
                 about = catalog.attribute(tag[0], "alt") or catalog.attribute(tag[0], "data-tex")
-                return html.escape(html.unescape(about)) or tag[0]
+                return html.escape(html.unescape(about)) or ("" if source.startswith(catalog.INLINE_MATH) else tag[0])
+            svg, *sizes = known[source]
             style = html.unescape(catalog.attribute(tag[0], "style"))
             css = {name: value for name, value, _ in catalog.declarations(style)}
             width, height = (pixels(css.get(side) or catalog.attribute(tag[0], side)) for side in ("width", "height"))
@@ -1807,23 +1836,17 @@ class Reader(QDialog):
                 drop = (height - letters.xHeight()) / 2
             elif aligned in ("bottom", "text-bottom"):
                 drop = letters.descent()
+            if sizes:
+                fixed, (width, height, drop) = True, (part * em for part in sizes)
             if width > column:
                 width, height, drop = column, height * column / width, drop and drop * column / width
-            width, height, pad, big = max(width, 1), max(height, 1), 0, 0
-            if drop is not None:
-                drop, big = min(drop, height), 1
-                while (deep := descent(big)) < drop:
-                    big = max(big + 1, int(big * drop / max(deep, 1)) - 1)
-                pad = deep - drop
-            ratio = self.page.devicePixelRatioF()
-            room = tuple(math.ceil(side * ratio - 0.01) / ratio for side in (width, height + pad))
-            sketch = Sketch(svg, width, height, max(room[1] - height - pad, 0), room, big, fixed)
+            sketch = self.page.fit_sketch(svg, width, height, drop, fixed)
             name = names.setdefault((source, *sketch[1:]), f"sketch:{len(names)}")
             self.page.sketches[name] = sketch
             kept = re.sub(r"""(?i)(?<![\w:-])src\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)""", "", tag[0][4:].rstrip("/>"))
             if fixed:
                 kept = re.sub(r"""(?i)(?<![\w:-])(?:width|height)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)""", "", kept)
-                kept = re.sub(r"(?i)(?<![\w-])(?=(?:width|height)\s*:)", "x-", kept) + f' width="{room[0]:.4f}"'
+                kept = re.sub(r"(?i)(?<![\w-])(?=(?:width|height)\s*:)", "x-", kept) + f' width="{sketch.room[0]:.4f}"'
             return f'<img src="{name}"{re.sub(r"(?i)(?<![\w-])(?=vertical-align)", "x-", kept)}>'
         return re.sub(r"(?i)<img\b[^<>]*>", place, text)
 

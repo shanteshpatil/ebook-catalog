@@ -25,15 +25,16 @@ Requirements: Windows 10 or 11 and Python 3.14, which uv downloads.
 | `widgets.py` | Small parts and texts shared by the windows |
 | `theme.py` | Colours, style sheet, icons and fonts |
 | `catalog.py` | Database, scanning, book formats, export. No windows. |
+| `formulas.py` | Draws formulas written in MathML |
 | `test_catalog.py` | All tests |
 | `samples.py` | A book with every element the reader lays out, and hidden pictures of the reader before and after a change |
 | `lang/` | Translations: `.ts` is the source, `.qm` the compiled file |
 | `assets/`, `fonts/` | Icons and the bundled fonts |
 | `setup.cmd` | Installs the libraries and creates the shortcut |
 
-`theme.py` imports none of the others, `widgets.py` only `theme.py` and `catalog.py`, and `dialogs.py` and `reader.py` import neither each other nor `app.py`. Keep it so, otherwise the imports run in a circle.
+`theme.py` and `formulas.py` import none of the others, `catalog.py` only `formulas.py`, `widgets.py` only `theme.py` and `catalog.py`, and `dialogs.py` and `reader.py` import neither each other nor `app.py`. Keep it so, otherwise the imports run in a circle.
 
-The only libraries are PySide6 Essentials (the window) and pypdfium2 (title and first page of a PDF).
+The only libraries are PySide6 Essentials (the window), pypdfium2 (title and first page of a PDF) and ziamath (formulas), which brings ziafont and latex2mathml.
 
 ## How it works
 
@@ -82,6 +83,8 @@ In `reader.py`, `Reader` is the window: panels, settings, moving through the boo
 4. `Page.typeset()` changes the finished document: headings, captions, pictures, lists, tables, alignment and line spacing.
 
 Drawings (SVG), which are often formulas, go through `Reader.sketch()` before the styles. `Epub.html()` has already put `<img src="inline-svg:N">` in place of those written right in the text. `safe_svg()` copies only known parts of a drawing, `sketch()` counts its size and how deep it stands under the line, and `Page.loadResource()` paints it when Qt asks for it. A drawing in black only takes the colour of the text; another one gets white paper on a dark page.
+
+Formulas in MathML take the same way as `<img src="inline-math:N">`. `formulas.draw()` turns one into SVG and says how deep it stands under the line. `tidy()` first makes a simpler tree of known elements only, because ziamath fails on some of the others and draws each row twice, so deep trees would take minutes. A formula that cannot be drawn leaves the picture named in its `altimg`, or else its `alttext`, or else its bare text. `formulas.known()` is the quick question behind the warning before a book opens.
 
 Boxes and blocks with text flowing around them become tables with one cell, because Qt draws a line or a float around nothing else. A block floats only when a line of some 40 letters (`BESIDE`) fits next to it.
 

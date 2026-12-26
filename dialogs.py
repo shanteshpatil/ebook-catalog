@@ -19,7 +19,7 @@ from widgets import (cover_pixmap, EDGE, explain, Heading, label, languages, mes
 
 UNSUPPORTED = {  # what catalog.open_book().unsupported() found
     "fixed": QT_TR_NOOP("Kniha má pevné rozvržení stránek. Čtečka ukáže jen text a obrázky pod sebou."),
-    "math": QT_TR_NOOP("V knize jsou vzorce, které čtečka neumí. Třeba zlomek ½ se ukáže jako 12."),
+    "math": QT_TR_NOOP("V knize jsou vzorce, které čtečka neumí nakreslit. Místo nich ukáže jen text, třeba 12 místo zlomku ½."),
     "right": QT_TR_NOOP("Kniha se čte zprava doleva. Stránky a šipky tu ale jdou zleva doprava.")}
 
 

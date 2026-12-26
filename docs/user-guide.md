@@ -28,7 +28,7 @@ The app follows the language of Windows if it can, and uses English otherwise. Y
 | DOCX | no cover | your default program |
 | KFX | file name only | your default program |
 
-The reader cannot properly show books with a fixed page layout, books with formulas (MathML), and books read from right to left. Before it opens such a book, the app says what is wrong and offers **Open in another program**. If you choose **Read here**, it does not ask about that file again unless the file changes.
+The reader cannot properly show books with a fixed page layout, books with formulas (MathML) that it does not know how to draw, and books read from right to left. Before it opens such a book, the app says what is wrong and offers **Open in another program**. If you choose **Read here**, it does not ask about that file again unless the file changes.
 
 Copy-protected books (DRM) are listed, but the app cannot open their text. Read them in the app where you bought them.
 

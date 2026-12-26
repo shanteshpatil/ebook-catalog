@@ -77,6 +77,14 @@ PARTS = [
                 f'<p>{LONG}</p><p><img src="small.png"/></p><p>Malý v textu <img src="icon.png"/> zůstane na řádku.</p>'),
     ("Kresby", '<p>Vzorec <img src="formula.svg" style="vertical-align: -.5ex; width: 6ex; height: 2.5ex"/> stojí na řádku.</p>'
                '<p><img src="chart.svg"/></p><p>V textu <svg viewBox="0 0 10 10" width="1em" height="1em"><circle cx="5" cy="5" r="4"/></svg>.</p>'),
+    ("Vzorce", '<p>Na řádku <math><mi>E</mi><mo>=</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></math>, zlomek <math><mfrac><mrow><mi>a</mi>'
+               '<mo>+</mo><mi>b</mi></mrow><mn>2</mn></mfrac></math> a odmocnina <math><msqrt><mi>x</mi><mo>+</mo><mn>1</mn></msqrt></math>.</p>'
+               '<p>Na vlastním <math display="block"><semantics><mrow><msubsup><mo>∫</mo><mn>0</mn><mi>∞</mi></msubsup><msup><mi>e</mi><mrow>'
+               '<mo>−</mo><msup><mi>x</mi><mn>2</mn></msup></mrow></msup><mi>d</mi><mi>x</mi><mo>=</mo><mfrac><msqrt><mi>π</mi></msqrt>'
+               '<mn>2</mn></mfrac></mrow><annotation encoding="application/x-tex">NEVIDĚT</annotation></semantics></math> řádku.</p>'
+               '<p>Matice <math display="block"><mi>A</mi><mo>=</mo><mrow><mo>(</mo><mtable><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr>'
+               '<mtr><mtd><mi>c</mi></mtd><mtd><mi>d</mi></mtd></mtr></mtable><mo>)</mo></mrow></math></p>'
+               '<h4>V nadpisu <math><mfrac><mi>a</mi><mi>b</mi></mfrac></math></h4>'),
     ("Obtékání", f'<p><img class="left" src="small.png"/>Vlevo. {LONG * 2}</p><p><img class="right" src="small.png"/>Vpravo. {LONG * 2}</p>'
                  f'<div class="side"><img src="small.png"/><p class="note">Popisek plovoucího bloku, který má dva řádky.</p></div><p>Blok. {LONG * 3}</p>'
                  f'<div class="side broad"><img src="small.png"/></div><p>Moc široký. {LONG}</p>'),

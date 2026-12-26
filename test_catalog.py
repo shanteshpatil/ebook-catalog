@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QDialog, QLabel, 
 import app
 import catalog
 import dialogs
+import formulas
 import reader as reader_module
 from reader import PUBLISHER, waiting, without_colors
 import samples
@@ -472,9 +473,11 @@ class Formats(Base):
         self.assertTrue(book.html(0).endswith("</p></div>"), book.html(0))
 
     def test_endless_tags_do_not_freeze(self):
-        for tag in ("<!--", "<script ", "<style ", "<image ", "<body ", "<font ", "<svg ", "<svg>", "<svg><title>", "<svg></svg>"):
+        for tag in ("<!--", "<script ", "<style ", "<image ", "<body ", "<font ", "<svg ", "<svg>", "<svg><title>", "<svg></svg>",
+                    "<math ", "<math>", "<math></math>", "<math><annotation>", "<mjx-assistive-mml "):
             start = time.perf_counter()
-            catalog.usual_size([catalog.body_html(catalog.inline_drawings(tag * 20000)[0])])
+            catalog.usual_size([catalog.body_html(catalog.inline_formulas(catalog.inline_drawings(tag * 20000)[0])[0])])
+            formulas.known(tag * 20000)
             self.assertLess(time.perf_counter() - start, 2, tag)
         start = time.perf_counter()
         self.assertEqual(catalog.plain_text("a" + " " * 200000 + "b \n\n \t c<br>d")[-6:], " b\nc\nd")
@@ -525,7 +528,7 @@ class Formats(Base):
         whole = '<rect x="-100" y="-100" width="300" height="300"/>'
         drawing = catalog.safe_svg(f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 90">
             <svg x="30" y="30" width="30" height="30" viewBox="0 0 5 5">{whole}</svg></svg>""".encode())
-        sketch = reader_module.Sketch(drawing, 90, 90, 0, (90, 90), 0, True)
+        sketch = reader_module.Sketch(drawing, 90, 90, None, 0, (90, 90), 0, True)
         image = reader_module.paint_sketch(sketch, {"page": "#ffffff", "text": "#000000"}, 1, 500)
         self.assertEqual([image.pixelColor(x, y).alpha() for x, y in ((45, 45), (15, 45), (75, 45), (45, 15), (45, 75))], [255, 0, 0, 0, 0])
 
@@ -540,6 +543,51 @@ class Formats(Base):
         self.assertIn('<img src="img/cover.png">', text)
         self.assertEqual(catalog.safe_svg(book.resource(0, "inline-svg:1")).box, (4, 2))
         self.assertIn(b"fill:red", catalog.safe_svg(book.resource(0, "inline-svg:2")).data)
+
+    def test_formulas_written_in_the_text(self):
+        body = ('<p>a <math id="f"><semantics><mn>1</mn><annotation encoding="application/x-tex">ZDROJ</annotation></semantics></math> b '
+                '<m:math display="block" alttext="x &lt; y" altimg="img/f.png"><m:mi>x</m:mi></m:math></p>'
+                '<mjx-assistive-mml unselectable="on"><math><mi>kopie</mi></math></mjx-assistive-mml>')
+        make_epub(self.lib / "a.epub", body=body)
+        book = catalog.open_book(self.lib / "a.epub", "epub")
+        self.addCleanup(book.close)
+        text = book.html(0)
+        self.assertIn('<p>a <img src="inline-math:0" id="f" alt="1"/> b <span style="display: block; text-align: center">'
+                      '<img src="inline-math:1" altimg="img/f.png" alt="x &lt; y"/></span></p>', text)
+        self.assertNotIn("inline-math:2", text)
+        self.assertNotIn("ZDROJ", text)
+        self.assertEqual(formulas.draw(book.resource(0, "inline-math:0")), formulas.draw("<math><mn>1</mn></math>"))
+
+    def test_formulas_drawn(self):
+        def shape(inside, **more):
+            return formulas.draw(f"<math>{inside}</math>", **more)
+
+        x, fraction = shape("<mi>x</mi>"), shape("<mfrac><mi>a</mi><mi>b</mi></mfrac>")
+        self.assertLess(x[3], 0.1)  # stands on the line
+        self.assertGreater(fraction[3], 0.2)  # reaches under it
+        self.assertGreater(shape("<mfrac><mi>a</mi><mi>b</mi></mfrac>", block=True)[2], fraction[2])
+        same = [("<mi>x</mi>", '<semantics><mi>x</mi><annotation-xml><ci>x</ci></annotation-xml></semantics>'),
+                ("<mi>x</mi>", '<mstyle mathcolor="red"><mrow><mrow><mi mathvariant="italic" href="http://a.b">x</mi></mrow></mrow></mstyle>'),
+                ("<mfrac><mrow><mi>a</mi><mi>b</mi></mrow><mi>c</mi></mfrac>",
+                 '<mfrac><mstyle dir="ltr"><mi>a</mi><mi>b</mi></mstyle><mi>c</mi></mfrac>'),
+                ("<mi>x</mi>", '<maction actiontype="toggle"><mi>x</mi><mi>y</mi></maction>'), ("<mo>−</mo>", "<mo>-</mo>"),
+                ("<mi>a</mi><mi>b</mi>", '<mi>a</mi><mspace linebreak="newline"/><mi>b</mi>'), ("<mi>α</mi>", "<mi>&alpha;</mi>")]
+        for expected, written in same:
+            self.assertAlmostEqual(shape(expected)[1], shape(written)[1], places=2, msg=written)
+        self.assertGreater(shape("<mover><mrow><mi>a</mi><mi>b</mi></mrow><mo>¯</mo></mover>")[2], shape("<mi>b</mi>")[2])
+        shape("<mtable><mtr><mtd></mtd><mtd><mi>x</mi></mtd></mtr></mtable>")
+        for bad in ("<apply><plus/></apply>", "<mfrac><mi>x</mi></mfrac>", "", "x", "<mi>x", "<mi>&bad</mi><b/>"):
+            with self.assertRaises((ValueError, ET.ParseError), msg=bad):
+                shape(bad)
+
+    def test_formulas_do_not_freeze(self):
+        start = time.perf_counter()
+        nested = "<mrow><mo>(</mo>" * 25 + "<mi>x</mi>" + "<mo>)</mo></mrow>" * 25
+        formulas.draw(f"<math>{nested}</math>")
+        for bad in ("<mrow>" * 5000 + "</mrow>" * 5000, "<mi>x</mi>" * 50000, "<msqrt>" * 5000, "&" * 50000, "<!DOCTYPE a>" * 5000):
+            with self.assertRaises((ValueError, ET.ParseError, RecursionError)):
+                formulas.draw(f"<math>{bad}</math>")
+        self.assertLess(time.perf_counter() - start, 4)
 
     def test_huffman_text(self):
         # Two 8 bit codes: 0xFF -> phrase 0, 0xFE -> phrase 1. Phrase 1 is itself compressed.
@@ -726,8 +774,10 @@ class Unsupported(Base):
 
     def test_formulas(self):
         for tag in ('math xmlns="http://www.w3.org/1998/Math/MathML"', "m:math"):
-            formula = f"<html><body><p><{tag}><mn>1</mn></{tag.split()[0]}></p></body></html>"
-            self.assertEqual(self.found(parts=("<html><body>a</body></html>", formula)), ["math"])
+            for inside, expected in (("<mn>1</mn>", []), ("<semantics><mn>1</mn><annotation>1</annotation></semantics>", []),
+                                     ("<apply><plus/><cn>1</cn></apply>", ["math"])):
+                formula = f"<html><body><p><{tag}>{inside}</{tag.split()[0]}></p></body></html>"
+                self.assertEqual(self.found(parts=("<html><body>a</body></html>", formula)), expected)
 
     def test_right_to_left(self):
         self.assertEqual(self.found(spine='page-progression-direction="rtl"'), ["right"])
@@ -739,7 +789,7 @@ class Unsupported(Base):
 
     def test_several_reasons_and_a_broken_part(self):
         self.assertEqual(self.found('<meta property="rendition:layout">pre-paginated</meta>', 'page-progression-direction="rtl"',
-                                    ("<html><body><math/></body></html>",)), ["fixed", "math", "right"])
+                                    ("<html><body><math><ci>x</ci></math></body></html>",)), ["fixed", "math", "right"])
         with mock.patch.object(catalog.Epub, "text", side_effect=ValueError):
             self.assertEqual(self.found(), [])
 
@@ -1383,6 +1433,48 @@ class Windows(Base):
                 self.assertEqual(corner, QColor("#c00000"))  # a drawing in colours keeps them
                 reader.close()
 
+    def test_mathml_on_the_page(self):
+        fraction = "<mfrac><mi>a</mi><mi>b</mi></mfrac>"
+        long = "<mi>x</mi><mo>+</mo>" * 60
+        body = (f'<p>x<math>{fraction}</math>x <math display="block">{fraction}</math> y</p><h1>x<math>{fraction}</math></h1><p><math>{long}</math></p>'
+                '<p>x<math alttext="a &lt; b"><ci>c</ci></math>x<math><cn>7</cn></math>x<math/>x<math altimg="f.svg" alttext="NE"><ci>c</ci></math></p>')
+        make_epub(self.lib / "a.epub", body=body, extra=[
+            ("O/f.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" width="33" height="33"><path d="M0 0H10V10H0Z"/></svg>')])
+        for normalize, page in ((True, "light"), (True, "dark"), (False, "sepia"), (False, "sage")):
+            self.cat.set("reader_normalize", normalize)
+            self.cat.set("reader_page", page)
+            reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+            reader.resize(900, 900)
+            reader.show()
+            qt.processEvents()
+            document, sizes, block = reader.page.document(), [], reader.page.document().begin()
+            while block.isValid():
+                parts = block.begin()
+                while not parts.atEnd():
+                    if parts.fragment().charFormat().isImageFormat():
+                        sizes.append((reader.page.sketches[parts.fragment().charFormat().toImageFormat().name()], block))
+                    parts += 1
+                block = block.next()
+            inline, alone, heading, wide, spare = sizes
+            self.assertEqual(alone[1].text().strip(), "\ufffc")
+            self.assertTrue(alone[1].blockFormat().alignment() & Qt.AlignmentFlag.AlignHCenter)
+            self.assertGreater(alone[0].height, inline[0].height)
+            self.assertGreater(heading[0].height, inline[0].height * 1.2)
+            self.assertLessEqual(wide[0].width, reader.page.column() + 1)
+            self.assertAlmostEqual(spare[0].width, 33, delta=1)
+            self.assertIn("xa < bx7xx\ufffc", document.toPlainText().replace("\n", ""))
+            # Something in the colour of the text is painted where the formula is.
+            line = inline[1].layout().lineAt(0)
+            top = document.documentLayout().blockBoundingRect(inline[1]).top()
+            left = document.documentMargin() + line.cursorToX(1)[0]
+            shot, ink = reader.page.viewport().grab().toImage(), QColor(reader.look["text"]).lightness()
+            drawn = [y for y in range(int(top), int(top + line.height())) for x in range(int(left), int(left + inline[0].width))
+                     if abs(shot.pixelColor(x, y).lightness() - ink) < 40]
+            baseline = top + line.y() + line.ascent()
+            self.assertLess(min(drawn), baseline - 5)
+            self.assertAlmostEqual(max(drawn), baseline + inline[0].drop, delta=3)
+            reader.close()
+
     def test_formulas_of_different_height_share_a_line(self):
         svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0H10V10H0Z"/></svg>'
         cases = [(20, 0), (80, 40), (12, 4), (50, 10)]  # height and depth under the line
@@ -1602,6 +1694,7 @@ class Windows(Base):
         squeeze = lambda text: "".join(text.split()).replace("\ufffc", "").casefold()
         shown, at = squeeze(reader.page.toPlainText()), 0
         for name, html in samples.PARTS:
+            html = re.sub(r"<math.*?</math>", "", html)  # drawn
             for text in (name, *ET.fromstring(f'<x xmlns:epub="e">{html}</x>').itertext()):
                 found = shown.find(squeeze(text), at)
                 if text == "NEVIDĚT":
@@ -1609,6 +1702,7 @@ class Windows(Base):
                 else:
                     self.assertGreaterEqual(found, 0, f"{name}: {text[:40]}")
                     at = found + len(squeeze(text))
+        self.assertGreaterEqual(len(reader.page.sketches), sum(html.count("<math") for _, html in samples.PARTS))
         self.assertEqual(reader.page.horizontalScrollBar().maximum(), 0)
         reader.close()
 
@@ -2266,7 +2360,7 @@ class Windows(Base):
         window.close()
 
     def test_unsupported_book_asks_where_to_open(self):
-        make_epub(self.lib / "a.epub", body="<p><math><mn>1</mn></math></p>")
+        make_epub(self.lib / "a.epub", body="<p><math><cn>1</cn></math></p>")
         window = self.window()
         book = window.books[0]
         file, asked = book["files"][0], []
