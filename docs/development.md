@@ -94,6 +94,8 @@ Boxes and blocks with text flowing around them become tables with one cell, beca
 - `source()`: an item of the list of sources has a class that says so, the number of the link, or both the name and the year.
 - `figure()`: an equation, picture or table has the number of the link, and the link is more than a bare number, such as (2.1) or Fig. 3.
 
+The number of an equation stands at the end of its line. `Page.number_equations()` joins the paragraph with the number to the one with the formula and `Page.place_numbers()` sets the tab stops for the width of the text. `catalog.free_equations()` takes the equation out of a table made only for this. `catalog.join_numbers()` does a similar thing for the numbers of sources.
+
 `Reader.leave_trail()` remembers the place before a jump by a link, the contents or a search, and `Reader.go_back()` returns there. A whole search leaves one place.
 
 Searching (`Reader.seek_on()`) goes through one section at a time between other events, over the plain text of the book. `flat()` removes accents letter for letter, so a place in the result is the same place in the text. The page can differ from the plain text, for example by hidden parts, so `mark_hits()` finds the current match on the page by the words around it.

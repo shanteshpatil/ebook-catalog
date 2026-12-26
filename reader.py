@@ -12,7 +12,7 @@ from PySide6.QtCore import (QEasingCurve, QEvent, QLocale, QMargins, QPoint, QRe
                             QUrl, QVariantAnimation, Qt, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontInfo, QFontMetricsF, QIcon, QImage, QKeySequence,
                            QPainter, QPixmap, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument,
-                           QTextFormat, QTextFrameFormat, QTextLength, QTextListFormat, QTextTable)
+                           QTextFormat, QTextFrameFormat, QTextLength, QTextListFormat, QTextOption, QTextTable)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter,
@@ -118,6 +118,7 @@ class Page(QTextBrowser):
     alignment = None  # of the usual text: "left", "justify", or as the book has it
     look = colors
     sketches = {}  # the drawings of the section by the names that they have in its text
+    equations = ()  # cursors in the lines with a formula in the middle and its number at the right edge
     credits = ()  # (cursor, width of the picture, its limit) of the short lines at the left edge of a picture
 
     def __init__(self, **options):
@@ -136,12 +137,28 @@ class Page(QTextBrowser):
         super().showEvent(event)
         self.verticalScrollBar().setValue(place)  # Qt goes to the cursor, which stands at the foot of a cover
 
+    def place_numbers(self, width=None):
+        """The middle and the end of the lines with equations. They move when the scroll bar comes or goes."""
+        width = width or self.viewport().width() - 2 * self.document().documentMargin()
+        stops = (QTextOption.Tab(width / 2, QTextOption.TabType.CenterTab), QTextOption.Tab(width - 1, QTextOption.TabType.RightTab))
+        old = [cursor for cursor in self.equations if [stop.position for stop in cursor.blockFormat().tabPositions()] != [stop.position for stop in stops]]
+        if old:
+            look = QTextBlockFormat()
+            look.setTabPositions(stops)
+            self.document().documentLayout().documentSize()  # as in fit
+            changes = QTextCursor(self.document())
+            changes.beginEditBlock()
+            for cursor in old:
+                cursor.mergeBlockFormat(look)
+            changes.endEditBlock()
+
     def resizeEvent(self, event):
         self.pages = None
         if self.paged and self.isVisible():
             self.later.start()
         self.fit()  # first, because Qt breaks the lines for the width it finds here
         super().resizeEvent(event)
+        self.place_numbers()
         right = self.width() - self.verticalScrollBar().sizeHint().width()
         for button, x in zip(self.arrows, (2, right - 42)):
             button.setGeometry(x, (self.height() - 96) // 2, 40, 96)
@@ -159,6 +176,7 @@ class Page(QTextBrowser):
         if self.viewportMargins() != QMargins(side, edge, side, edge):
             self.setViewportMargins(side, edge, side, edge)
         room -= 2 * (side + self.document().documentMargin())
+        self.place_numbers()
         for cursor, width, limit in self.credits:
             edge = max(0, int((room - min(width, limit.value(room))) / 2))
             if cursor.blockFormat().leftMargin() != edge:
@@ -394,12 +412,14 @@ class Page(QTextBrowser):
 
     def typeset(self, text, normalize, styled):
         self.captions, self.headings, self.credits, self.pages, self.pictures = [], [], [], None, None
+        self.equations = []
         self.setHtml(text)
         changes = QTextCursor(self.document())
         changes.beginEditBlock()  # all at once, or Qt would lay out the whole text after each of them
         self.settle_sizes(styled)
         if "<img" in text.lower():
             self.place_pictures()
+            self.number_equations()
             self.find_captions()
         self.find_headings(marked=not normalize)
         self.indent_lists()
@@ -717,6 +737,58 @@ class Page(QTextBrowser):
             elif not in_line and min(width, height) * min(1, picture.maximumWidth().value(self.column()) / max(1, width)) >= self.BIG_PICTURE:
                 self.own_line(first, last)
 
+    def number_equations(self):
+        """The number of an equation in a paragraph of its own, behind it or before it, goes to the end of its line."""
+        def numbered(block):
+            return block.isValid() and re.fullmatch(catalog.EQUATION_NUMBER, block.text().strip())
+
+        block = self.document().begin()
+        while block.isValid():
+            formula, before, block = block, block.previous(), block.next()
+            if formula.text().strip() != "\ufffc" or not (numbered(block) or numbered(before)):
+                continue
+            parts, name = formula.begin(), ""
+            while not parts.atEnd():
+                look = parts.fragment().charFormat()
+                name = look.toImageFormat().name() if look.isImageFormat() else name
+                parts += 1
+            sketch, letters = self.sketches.get(name), QFontMetricsF(self.font())
+            label = block if numbered(block) else before
+            number = label.text().strip()
+            if QTextCursor(formula).currentTable() or QTextCursor(label).currentTable() or not sketch:
+                continue
+            if sketch.width + 2 * letters.horizontalAdvance(number + "  ") > min(self.column(), self.width()):  # no room beside it
+                right = QTextBlockFormat()
+                right.setAlignment(Qt.AlignmentFlag.AlignRight)
+                QTextCursor(label).mergeBlockFormat(right)
+                continue
+            line = QTextBlockFormat()
+            line.setAlignment(Qt.AlignmentFlag.AlignLeft)
+            line.setTextIndent(0)
+            line.setTopMargin(max(formula.blockFormat().topMargin(), label.blockFormat().topMargin() if label == before else 0))
+            line.setBottomMargin(max(formula.blockFormat().bottomMargin(), label.blockFormat().bottomMargin() if label == block else 0))
+            cursor, look = QTextCursor(formula), QTextCursor(label)
+            look.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+            look = look.charFormat()
+            cursor.mergeBlockFormat(line)
+            cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+            if label == block:
+                cursor.deleteChar()
+                cursor.insertText("\t", look)
+                cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+                cursor.insertText("\t", look)
+            else:
+                cursor.insertText("\t" + number, look)
+                cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+                cursor.insertText("\t", look)
+                away = QTextCursor(label)
+                away.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+                away.removeSelectedText()
+                away.setBlockFormat(cursor.blockFormat())
+                away.deleteChar()
+            self.equations.append(cursor)
+            block = cursor.block().next()
+
     def find_captions(self):
         """One or two paragraphs of small print right under a picture. More of them are not a caption but small text.
         The first of two is short: the source of the picture, set at its left edge. The caption is in the middle."""
@@ -743,7 +815,7 @@ class Page(QTextBrowser):
             if "\ufffc" not in picture.text() or picture.text().replace("\ufffc", "").strip() or in_cell(picture):
                 continue
             lines = []
-            while block.isValid() and len(lines) < 3 and small(block):
+            while block.isValid() and len(lines) < 3 and small(block) and not (lines and in_cell(block.next())):  # a name of a table
                 lines.append(block)
                 block = block.next()
             if not 0 < len(lines) < 3:
@@ -2001,7 +2073,7 @@ class Reader(QDialog):
         family = f"font-family: '{note_font}'; " if note_font and not re.search(r"['\"\\{};]", note_font) else ""
         text.setStyleSheet(f"QTextBrowser {{ {family}font-size: {size}px; }}")
         text.document().setDocumentMargin(0)
-        text.document().setDefaultStyleSheet("p { margin: 0 0 6px 0; } img { max-width: 100%; }")
+        text.document().setDefaultStyleSheet("p { margin: 0 0 6px 0; } img { max-width: 100%; } .caption { font-size: small; }")
         width = min(24 * size, self.page.width() - 32)
         if "<img" in note or "<table" in note:
             width = min(36 * size, self.page.width() - 32)
@@ -2009,7 +2081,11 @@ class Reader(QDialog):
         text.sketches, text.spacing = {}, min(Page.SPACINGS)
         text.ensurePolished()
         text.letters *= (width - 34) / text.column()  # as wide as the bubble
-        text.typeset(without_colors(self.sketch(note, text)), True, False)
+        text.AFTER_CAPTION = 4
+        text.typeset(without_colors(catalog.styled(self.sketch(note, text), [], size)), True, False)
+        top = QTextBlockFormat()
+        top.setTopMargin(0)
+        QTextCursor(text.document()).mergeBlockFormat(top)
         whole = QPushButton(tr("Přejít na místo v knize"), objectName="flat", autoDefault=False)
         whole.clicked.connect(lambda: (bubble.close(), self.leave_trail(), self.go(chapter, anchor)))
         frame, around = QFrame(objectName="note"), QVBoxLayout(bubble)
@@ -2020,6 +2096,7 @@ class Reader(QDialog):
         layout.addWidget(text)
         layout.addWidget(whole, 0, Qt.AlignmentFlag.AlignRight)
         text.document().setTextWidth(width - 34)
+        text.place_numbers(width - 34)  # it is not in its place yet
         text.setFixedHeight(min(math.ceil(text.document().size().height()) + 4, self.page.height() // 2))
         bubble.setFixedWidth(width)
         bubble.adjustSize()

@@ -488,7 +488,7 @@ class Epub:
         return [(tr("Část {}").format(i + 1), i, "", 0) for i in range(len(self.chapters))]
 
     def html(self, index, normalize=False):
-        text = body_html(inline_formulas(inline_drawings(self.text(index))[0])[0])
+        text = free_equations(join_numbers(body_html(inline_formulas(inline_drawings(self.text(index))[0])[0])))
         return without_blank_note(text) if normalize else text
 
     def text(self, index):
@@ -1066,8 +1066,51 @@ def body_html(text):
     return re.sub(r"<(a|span|div|p|i|b|em|strong)\b([^<>]*)/>", r"<\1\2></\1>", text)
 
 
+# An item of a list written as <div><span>[1]</span><div>text</div></div>, with nothing else in it.
+NUMBERED = re.compile(r"""(?ix)<(ol|ul)\b|(<(?:div|li)\b[^<>]*>\s*)
+    <(span|div|p)\b([^<>]*)>((?:\s*<(?:a|b|strong|span)\b[^<>]*>)*+\s*(?:\[\d{1,4}\]|\(\d{1,4}\)|\d{1,4}[.)])\s*(?:</(?:a|b|strong|span)>\s*)*?)</\3>\s*
+    <(div|p)\b([^<>]*)>((?:[^<]++|<(?!/?(?:div|p|table|ul|ol|dl|li|blockquote|h[1-6])\b))*+)</\6>(?=\s*</(?:div|li)>)""")
+
+
+def join_numbers(text):
+    """Books put the number of a source beside its text by styles that Qt does not know, and it would stand above it."""
+    ordered = False
+
+    def span(attributes, inside):
+        name = attribute(attributes, "id")
+        return f'<span id="{name}">{inside}</span>' if name else f"<span>{inside}</span>"
+
+    def join(m):
+        nonlocal ordered
+        if m[1]:
+            ordered = m[1].lower() == "ol"
+            return m[0]
+        number, item = m[5].strip(), m[2]
+        if ordered and item[1:3].lower() == "li":  # the list numbers it, once is enough
+            item = f'<li value="{re.search("[0-9]+", bare(number))[0]}"' + re.sub(r"(?i)\bvalue\s*=", "x-value=", item[3:])
+            number = ""
+        return f"{item}{span(m[4], number)}{' ' if number else ''}{span(m[7], m[8])}"
+    return NUMBERED.sub(join, text)
+
+
+EQUATION_NUMBER = r"[(\[][A-Z]?\.?\d+(?:[.\-–]\d+)*[a-z]?[)\]]"
+
+
+def free_equations(text):
+    """A table that only puts the number of an equation to the end of its line becomes a paragraph; the reader does the rest."""
+    def free(table):
+        inside = table[2]
+        images = re.findall(r"<img\b[^<>]*>", inside)
+        if (len(images) != 1 or not re.search(rf"""src=["'](?:{INLINE_MATH}|{INLINE_SVG}|[^"']+\.svg)""", images[0])
+                or len(re.findall(r"(?i)<tr\b", inside)) != 1 or not re.fullmatch(EQUATION_NUMBER, bare(inside))):
+            return table[0]
+        names = "".join(f'<a id="{name}"></a>' for name in re.findall(r"""(?i)\sid\s*=\s*["']([^"'<>]+)["']""", re.sub(r"<img\b[^<>]*>", "", table[0])))
+        return f'<div>{names}<span style="display: block; text-align: center">{images[0]}</span> {bare(inside)}</div>'
+    return re.sub(r"(?is)<table\b([^<>]*)>((?:[^<]++|<(?!/?table\b))*+)</table>", free, text)
+
+
 BLOCK = re.compile(r"(?i)<(/?)(p|div|li|dd|dt|td|th|tr|table|ul|ol|dl|aside|section|blockquote|h[1-6])\b([^<>]*)>")
-NOTE_TAGS = r"(?i)<(?!/?(?:p|div|br|i|em|b|strong|cite|sup|sub|ul|ol|li|blockquote|img|table|tr|td|th)\b)[^<>]*>"
+NOTE_TAGS = r"(?i)<(?!/?(?:p|div|br|i|em|b|strong|cite|sup|sub|ul|ol|li|blockquote|img|center|table|tr|td|th)\b)[^<>]*>"
 SOURCE = re.compile(r"biblio|csl-entry|bibitem|bib-?entry|\breferences?\b")  # how books mark an item of the list of sources
 
 
@@ -1091,13 +1134,16 @@ def element_end(text, start):
 def simple_note(text):
     """A piece of a chapter as simple HTML for the bubble. Pictures and formulas keep what they need to be drawn."""
     text = re.sub(r"(?is)<a\b[^<>]*>(?:[\s\[]|<[^<>]*>)*[↩↑⏎↵←]\ufe0e?(?:[\s\]]|<[^<>]*>)*</a>", "", text)
-    text = re.sub(r'<span style="display: block; text-align: center">(<img\b[^<>]*>)</span>', r"<br/>\1<br/>", text)  # inline_formulas
+    text = re.sub(r'<span style="display: block; text-align: center">(<img\b[^<>]*>)</span>', r"<center>\1</center>", text)  # inline_formulas
+    text = re.sub(r"(?i)<(/?)figcaption\b[^<>]*>", lambda tag: "</div>" if tag[1] else '<div class="caption">', text)
     text = re.sub(r"(?is)(<table\b[^<>]*>)\s*<caption\b[^<>]*>(.{0,2000}?)</caption>", r"<p>\2</p>\1", text)
     text = re.sub(r"(?i)</?(?:li|blockquote)\b[^<>]*>", "", re.sub(NOTE_TAGS, "", re.sub(r"(?i)</dt\s*>", " ", text)))
 
     def plain(tag):
+        if tag[2].lower() == "center":
+            return "</span>" if tag[1] else '<span style="display: block; text-align: center">'
         if tag[2].lower() != "img":
-            return f"<{tag[1]}{tag[2]}>"
+            return f'<{tag[1]}{tag[2]}{" class=" + chr(34) + "caption" + chr(34) if CAPTION.search(attribute(tag[3], "class")) else ""}>'
         kept = ((name, attribute(tag[3], name)) for name in ("src", "altimg", "alt", "style", "width", "height"))
         return "<img" + "".join(f' {name}="{value.replace(chr(34), "&quot;")}"' for name, value in kept if value) + "/>"
     return re.sub(r"<(/?)(\w+)([^<>]*)>", plain, text)

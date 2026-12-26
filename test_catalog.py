@@ -474,10 +474,12 @@ class Formats(Base):
 
     def test_endless_tags_do_not_freeze(self):
         for tag in ("<!--", "<script ", "<style ", "<image ", "<body ", "<font ", "<svg ", "<svg>", "<svg><title>", "<svg></svg>",
-                    "<math ", "<math>", "<math></math>", "<math><annotation>", "<mjx-assistive-mml "):
+                    "<math ", "<math>", "<math></math>", "<math><annotation>", "<mjx-assistive-mml ",
+                    "<div>", "<div><span>", "<div><span>1.</span><div>", "<ol><li><div>1.</div><div>x", "<table>", "<table><tr><td>"):
             start = time.perf_counter()
             catalog.usual_size([catalog.body_html(catalog.inline_formulas(catalog.inline_drawings(tag * 20000)[0])[0])])
             formulas.known(tag * 20000)
+            catalog.free_equations(catalog.join_numbers(tag * 20000))
             self.assertLess(time.perf_counter() - start, 2, tag)
         start = time.perf_counter()
         self.assertEqual(catalog.plain_text("a" + " " * 200000 + "b \n\n \t c<br>d")[-6:], " b\nc\nd")
@@ -1977,8 +1979,53 @@ class Windows(Base):
         text = reader.note.findChild(QTextBrowser)
         self.assertEqual(len(text.sketches), 1)
         self.assertFalse(text.grab().isNull())
+        self.assertEqual(text.document().toPlainText().strip("\n"), "\t\ufffc\t(2.1)")
+        reader.note.close()
+        reader.follow(QUrl("#f"))
+        text = reader.note.findChild(QTextBrowser)
+        name = text.document().find("Obr. 1").block()
+        self.assertTrue(name.blockFormat().alignment() & name.previous().blockFormat().alignment() & Qt.AlignmentFlag.AlignHCenter)
         reader.note.close()
         reader.close()
+
+    def test_number_of_an_equation_ends_its_line(self):
+        f = "<math display='block'><mfrac><mi>a</mi><mi>b</mi></mfrac></math>"
+        long = "<math display='block'>" + "<mi>x</mi><mo>+</mo>" * 60 + "</math>"
+        body = (f'<div>{f}<span>(1)</span></div><div><span>(2)</span>{f}</div><p id="p">Text {f} (3.1a)</p><table id="t"><tr><td></td><td>{f}</td><td id="c">(4)</td></tr></table>'
+                f'<p>{f} (5) dál</p><p>{long} (6)</p><table><tr><td>{f}</td><td>dva</td></tr></table>')
+        for normalize, paged, rest in ((True, False, ""), (False, False, "<p>Text</p>" * 100), (True, True, "")):
+            self.cat.set("reader_normalize", normalize)
+            self.cat.set("reader_paged", paged)
+            make_epub(self.lib / "a.epub", body=body + rest)
+            reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+            reader.show()
+            qt.processEvents()
+            for width in (900, 600, 1100):
+                reader.resize(width, 800)
+                qt.processEvents()
+                document, edge = reader.page.document(), reader.page.viewport().width() - reader.page.document().documentMargin()
+                for number in ("(1)", "(2)", "(3.1a)", "(4)"):
+                    found = document.find(number)
+                    self.assertEqual(found.block().text(), f"\t\ufffc\t{number}")
+                    self.assertEqual(found.block().layout().lineCount(), 1, (number, width))
+                    self.assertAlmostEqual(reader.page.cursorRect(found).left(), edge, delta=3)
+                    found.setPosition(found.block().position() + 1)
+                    left = reader.page.cursorRect(found).left()
+                    found.setPosition(found.block().position() + 2)
+                    self.assertAlmostEqual((left + reader.page.cursorRect(found).left()) / 2, reader.page.viewport().width() / 2, delta=3)
+            self.assertIn("\n(5) dál", document.toPlainText())
+            self.assertTrue(document.find("(6)").blockFormat().alignment() & Qt.AlignmentFlag.AlignRight)  # no room beside it
+            self.assertTrue(document.find("dva").currentTable())
+            reader.close()
+
+    def test_number_of_a_source_stands_beside_it(self):
+        for text, expected in (
+                ('<div class="x"><span>13.</span><div id="a" class="c">Text <i>k</i></div></div>', '<div class="x"><span>13.</span> <span id="a">Text <i>k</i></span></div>'),
+                ('<div id="r"><div class="l">[1] </div><div>T</div>\n</div>', '<div id="r"><span>[1]</span> <span>T</span>\n</div>'),
+                ('<ol><li class="c"><div>7.</div><div id="b">T</div></li></ol>', '<ol><li value="7" class="c"><span></span><span id="b">T</span></li></ol>')):
+            self.assertEqual(catalog.join_numbers(text), expected)
+        for text in ("<div><p>1</p><p>T</p></div>", "<div><p>1.</p><p>T</p><p>U</p></div>", "<div><span>1.</span><div><p>T</p><p>U</p></div></div>"):
+            self.assertEqual(catalog.join_numbers(text), text)
 
     def test_way_back(self):
         make_epub(self.lib / "a.epub", body='<p>Začátek</p>' + "<p>Text s hledaným slovem.</p>" * 200 + '<p id="x">Cíl</p>' + "<p>Konec.</p>" * 100)
