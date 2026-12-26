@@ -23,6 +23,8 @@ import zipfile
 from PySide6.QtCore import QT_TR_NOOP, QBuffer, QCoreApplication, QByteArray, QIODevice, QSize, Qt
 from PySide6.QtGui import QImage, QImageReader, QPainter
 
+import formulas
+
 # Order in which a book's formats are opened and their metadata preferred.
 ORDER = ["epub", "mobi", "pdf", "azw3", "azw", "kfx", "docx"]
 EXTENSIONS = {".epub": "epub", ".epub3": "epub", ".mobi": "mobi", ".pdf": "pdf", ".azw3": "azw3",
@@ -161,7 +163,7 @@ SVG_TAGS = {"svg", "g", "defs", "symbol", "use", "switch", "a", "path", "rect", 
             "text", "tspan", "linearGradient", "radialGradient", "stop", "marker", "style"}  # no pictures, filters or animations
 SVG_MOST = 200_000  # elements drawn, counting repeated ones each time
 Drawing = collections.namedtuple("Drawing", "data width height box plain")
-INLINE_SVG = "inline-svg:"  # stands in front of the number of a drawing written right in the text
+INLINE_SVG, INLINE_MATH = "inline-svg:", "inline-math:"  # in front of the number of a drawing or a formula written right in the text
 
 
 def safe_svg(data):
@@ -244,31 +246,63 @@ def safe_svg(data):
     return Drawing(ET.tostring(new), width, height, box and tuple(box[2:]), colours <= black)
 
 
-def inline_drawings(text):
-    """The text of a chapter with <img> in place of each drawing written right in it, and [the drawings].
-    One that only wraps a picture, usually the cover, stays; body_html takes the picture out."""
-    out, found, last, depth, start = [], [], 0, 0, None
-    for tag in re.finditer(r"<(/?)(?:[\w-]+:)?svg(?=[\s/>])([^<>]*)>", text):
+def cut_out(text, name):
+    """(start, end, attributes) of each outermost element with this name in a chapter."""
+    depth, start = 0, None
+    for tag in re.finditer(rf"<(/?)(?:[\w-]+:)?{name}(?=[\s/>])([^<>]*)>", text):
         if not tag[1]:
             depth += not tag[2].endswith("/")
             start = start or tag
-            if depth:
-                continue
         elif start:
             depth -= 1
-        if depth or not start:
-            continue
-        svg = text[start.start():tag.end()]
+        if start and not depth:
+            yield start.start(), tag.end(), start[2]
+            start = None
+
+
+def stand_in(source, attributes, about):
+    """The <img> that stands for a drawing or a formula written right in the text."""
+    kept = (("src", source), *((name, attribute(attributes, name)) for name in ("id", "class", "style", "altimg")), ("alt", about))
+    return "<img" + "".join(f' {name}="{value.replace(chr(34), "&quot;")}"' for name, value in kept if value) + "/>"
+
+
+def inline_drawings(text):
+    """The text of a chapter with <img> in place of each drawing written right in it, and [the drawings].
+    One that only wraps a picture, usually the cover, stays; body_html takes the picture out."""
+    out, found, last = [], [], 0
+    for start, end, attributes in cut_out(text, "svg"):
+        svg = text[start:end]
         if not re.search(r"<(?:[\w-]+:)?image\b", svg):
-            label = attribute(start[2], "aria-label") or clean(re.sub(r"<[^<>]*>", "", (
-                re.search(r"<(?:[\w-]+:)?title\b[^<>]*>([^<>]*)<", svg) or ["", ""])[1])) or ""
-            kept = "".join(f' {name}="{value.replace(chr(34), "&quot;")}"' for name, value in (
-                *((name, attribute(start[2], name)) for name in ("id", "class", "style")), ("alt", label)) if value)
-            out += [text[last:start.start()], f'<img src="{INLINE_SVG}{len(found)}"{kept}/>']
+            title = re.search(r"<(?:[\w-]+:)?title\b[^<>]*>([^<>]*)<", svg)
+            about = attribute(attributes, "aria-label") or title and " ".join(title[1].split())
+            out += [text[last:start], stand_in(f"{INLINE_SVG}{len(found)}", attributes, about)]
             found.append(svg)
-            last = tag.end()
-        start = None
+            last = end
     return "".join(out) + text[last:], found
+
+
+def inline_formulas(text):
+    """The same for formulas in MathML."""
+    out, found, last = [], [], 0
+    for start, end, attributes in cut_out(text, "math"):
+        formula = text[start:end]
+        about = attribute(attributes, "alttext") or " ".join(re.sub(r"<[^<>]*>", "", re.sub(
+            r"<((?:[\w-]+:)?annotation)\b[^<>]*>[^<>]*</\1\s*>", "", formula)).split())
+        image = stand_in(f"{INLINE_MATH}{len(found)}", attributes, about)
+        if re.search(r"<mjx-assistive-mml\b[^<>]*>\s*$", text[max(last, start - 300):start]):
+            image = ""  # MathJax has drawn it and this is a copy for programs
+        elif is_block(formula):
+            image = f'<span style="display: block; text-align: center">{image}</span>'
+        out += [text[last:start], image]
+        found.append(formula)
+        last = end
+    return "".join(out) + text[last:], found
+
+
+def is_block(formula):
+    """Whether a formula wants a line of its own."""
+    attributes = re.match(r"<[^<>]*>", formula)[0]
+    return attribute(attributes, "display") == "block" or attribute(attributes, "mode") == "display"
 
 
 def inline_svg(svg):
@@ -306,7 +340,7 @@ def from_right(language):
 
 
 class Epub:
-    drawn = None, []  # a chapter and the drawings written right in it
+    drawn = None, [], []  # a chapter with the drawings and the formulas written right in it
 
     def __init__(self, path):
         self.zip = zipfile.ZipFile(path)
@@ -407,7 +441,7 @@ class Epub:
                 text = self.text(index)
             except Exception:  # the reader says so in its place
                 continue
-            math = math or bool(MATH.search(text) and MATH.search(without_hidden(text)))
+            math = math or bool(MATH.search(text)) and not all(map(formulas.known, inline_formulas(without_hidden(text))[1]))
             turned += any(attribute(tag, "dir").lower() == "rtl" for tag in re.findall(r"(?i)<(?:html|body)\b([^<>]*)>", text))
         direction = next((attr(e, "page-progression-direction") for e in self.package.iter() if local(e) == "spine"), "").lower()
         right = (direction == "rtl" or metas.get("primary-writing-mode", "").lower().endswith("-rl")
@@ -454,7 +488,7 @@ class Epub:
         return [(tr("Část {}").format(i + 1), i, "", 0) for i in range(len(self.chapters))]
 
     def html(self, index, normalize=False):
-        text = body_html(inline_drawings(self.text(index))[0])
+        text = body_html(inline_formulas(inline_drawings(self.text(index))[0])[0])
         return without_blank_note(text) if normalize else text
 
     def text(self, index):
@@ -512,10 +546,12 @@ class Epub:
         return [self.zip.getinfo(name).file_size for name in self.chapters]
 
     def resource(self, index, url):
-        if url.startswith(INLINE_SVG):
+        if url.startswith((INLINE_SVG, INLINE_MATH)):
             if self.drawn[0] != index:
-                self.drawn = index, inline_drawings(self.text(index))[1]
-            return inline_svg(self.drawn[1][int(url.removeprefix(INLINE_SVG))])
+                text, drawings = inline_drawings(self.text(index))
+                self.drawn = index, drawings, inline_formulas(text)[1]
+            number = int(url.partition(":")[2])
+            return inline_svg(self.drawn[1][number]) if url.startswith(INLINE_SVG) else self.drawn[2][number]
         name = self.locate(self.chapters[index], url)
         return zip_read(self.zip, name, 30 * MB) if name else None
 
@@ -665,7 +701,7 @@ class Element:
         parent, css = self.parent, []
         self.root, self.raised = parent.root, parent.raised
         self.hidden = found.get("display") == "none" and self.tag != "body"
-        self.breaks = found.get("display") == "block" and self.tag == "span" and parent.tag == "p"
+        self.breaks = found.get("display") == "block" and self.tag == "span" and parent.tag in ("p", "body", "figure", "td", *BOXES)
         # sizes
         self.scale, value = parent.scale * TAG_SIZES.get(self.tag, 1), found.get("font-size", "")
         if value in ("smaller", "larger"):
@@ -883,8 +919,9 @@ def styled(text, rules, size, wanted=STYLES, width=600):
                     out.append(END_BOX)
                 if stack[at][0].breaks and not any(s[0].hidden for s in stack):
                     out[-1] = "</div>"
-                    paragraph = len(out)
-                    out.append(tail)
+                    if stack[at - 1][1] == "p":
+                        paragraph = len(out)
+                        out.append(tail)
                 elif tag == "p" and tail and out[paragraph] == tail and not "".join(out[paragraph + 1:-1]).strip():
                     out[paragraph] = out[-1] = ""  # nothing follows the block
                 hidden = next((s[2] for s in stack[at:at + 1] if s[0].hidden), None)
@@ -966,7 +1003,9 @@ def styled(text, rules, size, wanted=STYLES, width=600):
                 entry[2] += 1
             continue
         if element.breaks and not any(s[0].hidden for s in stack):
-            if not "".join(out[paragraph + 1:]).strip() and not re.search(r"(?i)\s(?:id|name)\s*+=", out[paragraph]):
+            if parent.tag != "p":
+                pass
+            elif not "".join(out[paragraph + 1:]).strip() and not re.search(r"(?i)\s(?:id|name)\s*+=", out[paragraph]):
                 out[paragraph] = ""  # nothing stands before the block
             else:
                 out.append("</p>")
