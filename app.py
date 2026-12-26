@@ -53,6 +53,7 @@ Ve čtečce
 Ctrl+F\tHledat v knize
 F3, Shift+F3\tDalší a předchozí výskyt
 ← a →\tPředchozí a další část
+Alt+←\tZpět z odkazu, obsahu nebo hledání
 Ctrl++, Ctrl+−, Ctrl+0\tVelikost písma""")
 
 

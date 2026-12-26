@@ -88,7 +88,15 @@ Formulas in MathML take the same way as `<img src="inline-math:N">`. `formulas.d
 
 Boxes and blocks with text flowing around them become tables with one cell, because Qt draws a line or a float around nothing else. A block floats only when a line of some 40 letters (`BESIDE`) fits next to it.
 
-`catalog.note()` decides whether a link leads to a note, and `Reader.show_note()` shows it in a bubble. EPUB 3 marks notes. Elsewhere the note has to begin with the number of the link, or be an item of a list while the number is raised. This keeps out indexes, contents and links back to the text. Only the first paragraph of a note marked by an anchor is shown.
+`catalog.note()` decides whether a link leads to something better shown in a bubble, and `Reader.show_note()` shows it, with its formulas and pictures. EPUB 3 marks notes and sources. Elsewhere the rules are strict, to keep out indexes, contents and links back to the text:
+
+- `footnote()`: it begins with the number of the link, or is an item of a list while the number is raised. Only the first paragraph of a note marked by an anchor is shown.
+- `source()`: an item of the list of sources has a class that says so, the number of the link, or both the name and the year.
+- `figure()`: an equation, picture or table has the number of the link, and the link is more than a bare number, such as (2.1) or Fig. 3.
+
+The number of an equation stands at the end of its line. `Page.number_equations()` joins the paragraph with the number to the one with the formula and `Page.place_numbers()` sets the tab stops for the width of the text. `catalog.free_equations()` takes the equation out of a table made only for this. `catalog.join_numbers()` does a similar thing for the numbers of sources.
+
+`Reader.leave_trail()` remembers the place before a jump by a link, the contents or a search, and `Reader.go_back()` returns there. A whole search leaves one place.
 
 Searching (`Reader.seek_on()`) goes through one section at a time between other events, over the plain text of the book. `flat()` removes accents letter for letter, so a place in the result is the same place in the text. The page can differ from the plain text, for example by hidden parts, so `mark_hits()` finds the current match on the page by the words around it.
 
@@ -100,6 +108,7 @@ Turning pages does not change the text. `Page.paginate()` cuts the finished docu
 - Make changes to the document inside one edit block. Otherwise Qt lays out the whole text after each of them.
 - It takes `justify` only from the `align` attribute, and lengths in CSS only in pixels.
 - It cannot place a picture at a given height in the line. With `AlignBaseline` it stands as deep under the line as the font of its character goes, so `sketch()` finds the font size that fits the depth. The other alignments move it when the line holds something taller.
+- It shrinks a picture by leaving out its pixels, so thin lines and letters break. `Pictures` draws them instead, scaled smoothly to the pixels of the screen.
 - It does not know `display: block` on a `<span>`, which books use for formulas on a line of their own; `styled()` ends the paragraph and begins another after it.
 - Its SVG leaves out a drawing inside a drawing; `safe_svg()` turns it into a `symbol`.
 - It forgets the bottom margin of `div` and `blockquote`; `styled()` hands it to the next element.

@@ -73,7 +73,8 @@ Open a book with **Read** in its details, with the right-click menu, or with `Ct
 - **Section 5 of 16** at the bottom counts the parts of the book's file. The cover and the title page count too, so the number can differ from the chapter number.
 - The button at the top left opens the contents, where you can search chapter names.
 - The magnifier or `Ctrl+F` searches the text of the whole book. Accents and capitals do not matter. Click a place in the list to go there, or use `F3` and `Shift+F3`. The search starts where you read. The list holds at most the 500 nearest places from there on.
-- Clicking the number of a note shows the note in a bubble. **Go to the note** opens the place where it stands in the book; a click elsewhere or `Esc` closes the bubble.
+- Clicking a link to a note, a source, an equation, a picture or a table shows it in a bubble. **Go to its place in the book** opens the page where it stands; a click elsewhere or `Esc` closes the bubble.
+- After a jump by a link, the contents or a search, **Back** at the bottom left returns to where you were.
 - **Finished** appears in the last section. It marks the book as read, offers a rating, and the book starts from the beginning next time.
 
 ### Reading settings
@@ -99,6 +100,7 @@ The **Aa** button opens the reading settings: page color, text size, line spacin
 | `Ctrl+A` | Select all books |
 | `←`, `→` | Previous and next section, or page when turning pages |
 | `Ctrl+←`, `Ctrl+→` | Previous and next section |
+| `Alt+←` | Back to where a link, the contents or a search took you from |
 | `Ctrl++`, `Ctrl+−`, `Ctrl+0` | Larger, smaller and default text |
 | `Ctrl` + mouse wheel | Text size |
 | `Esc` | Close the note, the search or the reading settings, then the book |

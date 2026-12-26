@@ -97,6 +97,7 @@ Ve čtečce
 Ctrl+F	Hledat v knize
 F3, Shift+F3	Další a předchozí výskyt
 ← a →	Předchozí a další část
+Alt+←	Zpět z odkazu, obsahu nebo hledání
 Ctrl++, Ctrl+−, Ctrl+0	Velikost písma</source>
         <translation>Library
 Ctrl+F	Search
@@ -111,6 +112,7 @@ In the reader
 Ctrl+F	Search the book
 F3, Shift+F3	Next and previous match
 ← and →	Previous and next section
+Alt+←	Back from a link, the contents or a search
 Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
     </message>
     <message>
@@ -274,6 +276,14 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
         <translation>Reading settings</translation>
     </message>
     <message>
+        <source>Zpět</source>
+        <translation>Back</translation>
+    </message>
+    <message>
+        <source>Zpět na místo, odkud jste sem přišli</source>
+        <translation>Back to where you came from</translation>
+    </message>
+    <message>
         <source>Zavřít obsah</source>
         <translation>Close contents</translation>
     </message>
@@ -414,8 +424,8 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
         <translation>Text of the note</translation>
     </message>
     <message>
-        <source>Přejít na poznámku</source>
-        <translation>Go to the note</translation>
+        <source>Přejít na místo v knize</source>
+        <translation>Go to its place in the book</translation>
     </message>
     <message>
         <source>Bez obálky</source>

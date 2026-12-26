@@ -488,7 +488,7 @@ class Epub:
         return [(tr("Část {}").format(i + 1), i, "", 0) for i in range(len(self.chapters))]
 
     def html(self, index, normalize=False):
-        text = body_html(inline_formulas(inline_drawings(self.text(index))[0])[0])
+        text = free_equations(join_numbers(body_html(inline_formulas(inline_drawings(self.text(index))[0])[0])))
         return without_blank_note(text) if normalize else text
 
     def text(self, index):
@@ -1066,17 +1066,94 @@ def body_html(text):
     return re.sub(r"<(a|span|div|p|i|b|em|strong)\b([^<>]*)/>", r"<\1\2></\1>", text)
 
 
+# An item of a list written as <div><span>[1]</span><div>text</div></div>, with nothing else in it.
+NUMBERED = re.compile(r"""(?ix)<(ol|ul)\b|(<(?:div|li)\b[^<>]*>\s*)
+    <(span|div|p)\b([^<>]*)>((?:\s*<(?:a|b|strong|span)\b[^<>]*>)*+\s*(?:\[\d{1,4}\]|\(\d{1,4}\)|\d{1,4}[.)])\s*(?:</(?:a|b|strong|span)>\s*)*?)</\3>\s*
+    <(div|p)\b([^<>]*)>((?:[^<]++|<(?!/?(?:div|p|table|ul|ol|dl|li|blockquote|h[1-6])\b))*+)</\6>(?=\s*</(?:div|li)>)""")
+
+
+def join_numbers(text):
+    """Books put the number of a source beside its text by styles that Qt does not know, and it would stand above it."""
+    ordered = False
+
+    def span(attributes, inside):
+        name = attribute(attributes, "id")
+        return f'<span id="{name}">{inside}</span>' if name else f"<span>{inside}</span>"
+
+    def join(m):
+        nonlocal ordered
+        if m[1]:
+            ordered = m[1].lower() == "ol"
+            return m[0]
+        number, item = m[5].strip(), m[2]
+        if ordered and item[1:3].lower() == "li":  # the list numbers it, once is enough
+            item = f'<li value="{re.search("[0-9]+", bare(number))[0]}"' + re.sub(r"(?i)\bvalue\s*=", "x-value=", item[3:])
+            number = ""
+        return f"{item}{span(m[4], number)}{' ' if number else ''}{span(m[7], m[8])}"
+    return NUMBERED.sub(join, text)
+
+
+EQUATION_NUMBER = r"[(\[][A-Z]?\.?\d+(?:[.\-–]\d+)*[a-z]?[)\]]"
+
+
+def free_equations(text):
+    """A table that only puts the number of an equation to the end of its line becomes a paragraph; the reader does the rest."""
+    def free(table):
+        inside = table[2]
+        images = re.findall(r"<img\b[^<>]*>", inside)
+        if (len(images) != 1 or not re.search(rf"""src=["'](?:{INLINE_MATH}|{INLINE_SVG}|[^"']+\.svg)""", images[0])
+                or len(re.findall(r"(?i)<tr\b", inside)) != 1 or not re.fullmatch(EQUATION_NUMBER, bare(inside))):
+            return table[0]
+        names = "".join(f'<a id="{name}"></a>' for name in re.findall(r"""(?i)\sid\s*=\s*["']([^"'<>]+)["']""", re.sub(r"<img\b[^<>]*>", "", table[0])))
+        return f'<div>{names}<span style="display: block; text-align: center">{images[0]}</span> {bare(inside)}</div>'
+    return re.sub(r"(?is)<table\b([^<>]*)>((?:[^<]++|<(?!/?table\b))*+)</table>", free, text)
+
+
 BLOCK = re.compile(r"(?i)<(/?)(p|div|li|dd|dt|td|th|tr|table|ul|ol|dl|aside|section|blockquote|h[1-6])\b([^<>]*)>")
-NOTE_TAGS = r"(?i)<(?!/?(?:p|div|br|i|em|b|strong|cite|sup|sub|ul|ol|li|blockquote)\b)[^<>]*>"
+NOTE_TAGS = r"(?i)<(?!/?(?:p|div|br|i|em|b|strong|cite|sup|sub|ul|ol|li|blockquote|img|center|table|tr|td|th)\b)[^<>]*>"
+SOURCE = re.compile(r"biblio|csl-entry|bibitem|bib-?entry|\breferences?\b")  # how books mark an item of the list of sources
+
+
+def bare(text):
+    """The letters of a piece of HTML, without spaces and arrows that lead back."""
+    return html.unescape(re.sub(r"<[^<>]*>|\s|&nbsp;|&#160;|[\xa0↩↑⏎↵←\ufe0e]", "", text))
+
+
+def element_end(text, start):
+    """Where the element ends whose opening tag was matched."""
+    depth, name = 0, re.match(r"<(\w+)", start[0])[1]
+    if name.lower() == "p" and (tag := next((m for m in BLOCK.finditer(text, start.end()) if m[2].lower() == "p" or not m[1]), None)):
+        return tag.end() if tag[1] else tag.start()  # some are never closed
+    for tag in re.finditer(rf"(?i)<(/?){re.escape(name)}(?![\w:-])[^<>]*>", text[start.start():start.start() + 100_000]):
+        depth += -1 if tag[1] else not tag[0].endswith("/>")
+        if depth <= 0:
+            return start.start() + tag.end()
+    return len(text)
+
+
+def simple_note(text):
+    """A piece of a chapter as simple HTML for the bubble. Pictures and formulas keep what they need to be drawn."""
+    text = re.sub(r"(?is)<a\b[^<>]*>(?:[\s\[]|<[^<>]*>)*[↩↑⏎↵←]\ufe0e?(?:[\s\]]|<[^<>]*>)*</a>", "", text)
+    text = re.sub(r'<span style="display: block; text-align: center">(<img\b[^<>]*>)</span>', r"<center>\1</center>", text)  # inline_formulas
+    text = re.sub(r"(?i)<(/?)figcaption\b[^<>]*>", lambda tag: "</div>" if tag[1] else '<div class="caption">', text)
+    text = re.sub(r"(?is)(<table\b[^<>]*>)\s*<caption\b[^<>]*>(.{0,2000}?)</caption>", r"<p>\2</p>\1", text)
+    text = re.sub(r"(?i)</?(?:li|blockquote)\b[^<>]*>", "", re.sub(NOTE_TAGS, "", re.sub(r"(?i)</dt\s*>", " ", text)))
+
+    def plain(tag):
+        if tag[2].lower() == "center":
+            return "</span>" if tag[1] else '<span style="display: block; text-align: center">'
+        if tag[2].lower() != "img":
+            return f'<{tag[1]}{tag[2]}{" class=" + chr(34) + "caption" + chr(34) if CAPTION.search(attribute(tag[3], "class")) else ""}>'
+        kept = ((name, attribute(tag[3], name)) for name in ("src", "altimg", "alt", "style", "width", "height"))
+        return "<img" + "".join(f' {name}="{value.replace(chr(34), "&quot;")}"' for name, value in kept if value) + "/>"
+    return re.sub(r"<(/?)(\w+)([^<>]*)>", plain, text)
 
 
 def note(book, chapter, url):
-    """The note that a link in the text leads to: (chapter, anchor, its text as simple HTML), None for other links.
-    EPUB 3 marks them. In other books the note begins with the number of the link, or it is an item of a numbered list
-    and the number is raised. Numbers of pages in an index and links from the note back to the text are no notes."""
-    def bare(text):
-        return html.unescape(re.sub(r"<[^<>]*>|\s|&nbsp;|&#160;|[\xa0↩↑⏎↵←\ufe0e]", "", text))
-
+    """What a link in the text leads to, when it is better shown in a bubble: (chapter, anchor, simple HTML). None for other links.
+    It is a note, an item of the list of sources, an equation, a picture or a table. EPUB 3 marks some of them. Elsewhere the
+    target has to begin with the number of the link, be the item with this number in a list, or name the author and the year.
+    Contents, numbers of pages in an index and links from the note back to the text get no bubble."""
     place = book.link(chapter, url)
     if not place or not place[1]:
         return None
@@ -1086,39 +1163,56 @@ def note(book, chapter, url):
                  if urllib.parse.unquote(html.unescape(attribute(m[1], "href"))) == wanted), None)
     if not link:
         return None
-    number = re.fullmatch(r"[\[(]?(\d{1,4}|[*†‡§]+)[\])]?[.:]?", bare(link[2]))
-    marked = "noteref" in link[1]
+    words = bare(link[2])
+    number = re.fullmatch(r"[\[(]?(\d{1,4}|[*†‡§]+)[\])]?[.:]?", words)
+    marked = re.search(r"noteref|biblioref", link[1])
     line = max((m.end() for m in BLOCK.finditer(text, 0, link.start())), default=0)
-    if not marked and (not number or not bare(text[line:link.start()])):
-        return None
+    before = bare(text[line:link.start()])
     raised = "<sup" in link[2] or text.rfind("<sup", line, link.start()) > text.rfind("</sup", line, link.start())
+    around = html.unescape(re.sub(r"<[^<>]*>", "", text[max(line, link.start() - 200):link.start()] + link[2]))
 
     text = book.html(place[0])
     target = next((m for m in re.finditer(r"<(\w+)\b([^<>]*)>", text)
                    if urllib.parse.unquote(place[1]) in (attribute(m[2], "id"), attribute(m[2], "name"))), None)
     if not target:
         return None
+    if (marked or number and before) and (found := footnote(text, target, number and number[1], marked, raised)):
+        return *place, simple_note(found)
+    if found := source(text, target, around, number and before and number[1]) or before and figure(text, target, words):
+        return *place, simple_note(found)
+    return None
+
+
+def first_block(text, target):
+    """The block that begins at the anchor, or the one that the anchor stands in or before."""
+    if start := BLOCK.match(text, target.start()):
+        return start
+    last = None
+    for last in BLOCK.finditer(text, 0, target.start()):
+        pass
+    start = last if last and not last[1] else next((m for m in BLOCK.finditer(text, target.end()) if not m[1]), None)
+    if last and last[1] and start and bare(text[target.end():start.start()]):
+        return None
+    return start
+
+
+def footnote(text, target, number, marked, raised):
     start = BLOCK.match(text, target.start())
-    if number and raised and (item := re.compile(rf"""(?i)<li\b[^<>]*\bvalue=["']?{re.escape(number[1])}\b""").search(
+    if number and raised and (item := re.compile(rf"""(?i)<li\b[^<>]*\bvalue=["']?{re.escape(number)}\b""").search(
             text, max(0, target.start() - 5000), target.end() + 500)):
         start = BLOCK.match(text, item.start())  # in MOBI the anchor can stand behind the item
     elif not start:
-        last = None
-        for last in BLOCK.finditer(text, 0, target.start()):
-            pass
-        start = last if last and not last[1] else next((m for m in BLOCK.finditer(text, target.end()) if not m[1]), None)
-        if last and last[1] and start and bare(text[target.end():start.start()]):
-            return None
+        start = first_block(text, target)
     if not start or start[2].lower().startswith("h"):
         return None
-    end, found = start.end(), ""
+    end, found, block = start.end(), "", start
     for _ in range(4):  # the number alone can have a paragraph of its own
         depth = 1
         for tag in BLOCK.finditer(text, end):
-            if start[2].lower() == "p" and not tag[1]:  # a paragraph never closed
+            if block[2].lower() == "p" and not tag[1]:  # a paragraph never closed
                 end = tag.start()
                 break
-            depth += 0 if tag[2].lower() != start[2].lower() else -1 if tag[1] else 1
+            depth += 0 if tag[2].lower() != block[2].lower() else -1 if tag[1] else 1
             if not depth:
                 end = tag.end()
                 break
@@ -1126,18 +1220,90 @@ def note(book, chapter, url):
             end = len(text)
         found = bare(text[start.start():end])
         following = next((m for m in BLOCK.finditer(text, end) if not m[1]), None)
-        if not following or found and (not number or found.strip("[]().:") != number[1]):
+        if not following or found and (not number or found.strip("[]().:") != number):
             break
-        end = following.end()
+        end, block = following.end(), following
         start = following if not found else start
     typed = marked or re.search(r"(?:foot|end|rear)note\b", target[2] + start[3])
-    same = number and (re.match(rf"[\[(]?{re.escape(number[1])}(?!\d)", found) or attribute(start[3], "value") == number[1])
+    same = number and (re.match(rf"[\[(]?{re.escape(number)}(?!\d)", found) or attribute(start[3], "value") == number)
     if not found or end - start.start() > 20_000 or not (typed or same or raised and start[2].lower() == "li"):
         return None
     # shortcut: only the first paragraph of a note marked by an anchor; the reader offers to go to the whole note.
-    simple = re.sub(r"(?is)<a\b[^<>]*>(?:[\s\[]|<[^<>]*>)*[↩↑⏎↵←]\ufe0e?(?:[\s\]]|<[^<>]*>)*</a>", "", text[start.start():end])
-    simple = re.sub(NOTE_TAGS, "", simple)
-    return *place, re.sub(r"<(/?\w+)[^<>]*>", r"<\1>", re.sub(r"(?i)</?(?:li|blockquote)\b[^<>]*>", "", simple))
+    return text[start.start():end]
+
+
+def source(text, target, around, number):
+    """The item of the list of sources with the anchor: marked as one, with the same number, or with the same name and year."""
+    start = first_block(text, target)
+    if not start or start[2].lower() in ("h1", "h2", "h3", "h4", "h5", "h6", "table", "ol", "ul", "dl", "section"):
+        return None
+    for outer in reversed([m for m in BLOCK.finditer(text, max(0, start.start() - 500), start.start()) if not m[1]][-3:]):
+        between = bare(text[outer.end():start.start()]).strip("[]().:")
+        if outer[2].lower() in ("li", "div", "tr", "p", "dt") and (
+                outer[2].lower() == "li" and not between or number and between == number) and (
+                outer[2].lower() == "dt" or element_end(text, outer) > start.start()):
+            start = outer  # the anchor stands inside the item, behind its number
+            break
+    end = element_end(text, start)
+    if start[2].lower() == "dt" and (rest := re.compile(r"(?i)\s*<dd\b[^<>]*>").match(text, end)):
+        end = element_end(text, rest)
+    whole = text[start.start():end]
+    if len(whole) > 20_000 or re.search(r"(?i)<h[1-6]\b", whole) or not (found := bare(whole)):
+        return None
+    if SOURCE.search(target[2] + start[3]):
+        return whole
+    if number:
+        if re.match(rf"[\[(]?{re.escape(number)}(?!\d)", found):
+            return whole
+        if start[2].lower() == "li" and str(ordinal(text, start)) == number:
+            return re.sub(r"^<[^<>]*>(?:\s*<(?:p|div)\b[^<>]*>)?", lambda opening: f"{opening[0]}{number}. ", whole)
+    # Dvořák (2019), or (Dvořák 2019); the item begins with the name and has the same year.
+    if len(found) < 1500 and (years := re.findall(r"(?<!\d)(?:1[4-9]|20)\d\d(?!\d)", around)) and years[-1] in found:
+        names = re.findall(r"[^\W\d_]{2,}", around.rpartition(years[-1])[0])[-8:]
+        if any(name[0].isupper() and name.casefold() in found[:40 + len(name)].casefold() for name in names):
+            return whole
+    return None
+
+
+def ordinal(text, item):
+    """The number that a list gives to its item, 0 in a list without numbers."""
+    lists, count = [], 0
+    for tag in re.finditer(r"(?i)<(/?)(ol|ul|li)\b([^<>]*)>", text[:item.end()]):
+        name = tag[2].lower()
+        if name == "li":
+            if not tag[1] and lists:
+                value = attribute(tag[3], "value")
+                lists[-1][1] = int(value) if re.fullmatch(r"\d{1,6}", value) else lists[-1][1] + 1
+        elif tag[1]:
+            del lists[-1:]
+        else:
+            first = attribute(tag[3], "start")
+            lists.append([name, int(first) - 1 if re.fullmatch(r"\d{1,6}", first) else 0])
+    return lists[-1][1] if lists and lists[-1][0] == "ol" else 0
+
+
+def figure(text, target, words):
+    """The equation, picture or table with the anchor, when the link names its number, as "(2.1)" or "Fig. 3".
+    A number alone does not count, it can be a page."""
+    number = re.fullmatch(r"([^\d()\[\]]{0,15})([(\[]?)([A-Z]?\.?\d{1,3}(?:[.–-]\d{1,3}){0,3}[a-z]?)[)\]]?\.?", words)
+    if not number or not (number[1] or number[2] or "." in number[3]):
+        return None
+    start = target
+    if not re.fullmatch(r"(?i)figure|table|div|p|tr|section|aside", target[1]):
+        start = first_block(text, target)
+    for around in ("figure", "table"):  # the whole of it, when the anchor is inside
+        near = [m for m in re.finditer(rf"(?i)<{around}\b[^<>]*>", text[:target.start()])][-1:]
+        if near and element_end(text, near[0]) > target.start():
+            start = near[0]
+            break
+    if not start or (end := element_end(text, start)) - start.start() > 20_000:
+        return None
+    whole = text[start.start():end]
+    if re.search(r"(?i)<h[1-6]\b", whole) or not re.search(r"(?i)<(?:img|table)\b", whole):
+        return None
+    found = bare(whole)
+    named = re.search(rf"(?<!\d)(?<!\d\.){re.escape(number[3])}(?!\d|\.\d)", found)
+    return whole if len(found) < 3000 and (named or not found) else None
 
 
 def attribute(attributes, name):

@@ -45,7 +45,8 @@ Volba **Normalizovat** je zapnutá a dává všem knihám stejný vzhled: odstav
 - Když soubor knihy vyměníte za opravený, aplikace si ho načte sama a otevřená čtečka přejde na novou verzi.
 - Šipky po stranách textu i klávesy `←` a `→` přecházejí mezi částmi knihy. Při listování obracejí stránky, stejně jako kolečko myši, mezerník a `Page Up` a `Page Down`; mezi částmi pak přechází `Ctrl` `←` a `Ctrl` `→`. Na konci knihy je dole tlačítko „Dočteno“. Označí knihu jako přečtenou, nabídne hodnocení a příště ji otevře od začátku.
 - Lupa nebo `Ctrl` `F` hledá v textu celé knihy, i bez háčků a čárek. `F3` a `Shift` `F3` přecházejí mezi nalezenými místy.
-- Klik na číslo poznámky ukáže poznámku v bublině. Tlačítko „Přejít na poznámku“ otevře místo, kde je v knize; klik jinam nebo `Esc` bublinu zavře.
+- Klik na odkaz na poznámku, citaci, rovnici, obrázek nebo tabulku je ukáže v bublině. Tlačítko „Přejít na místo v knize“ otevře stránku, kde jsou; klik jinam nebo `Esc` bublinu zavře.
+- Po skoku z odkazu, obsahu nebo hledání vás tlačítko **Zpět** vlevo dole (nebo `Alt+←`) vrátí tam, odkud jste přišli.
 - Pravým tlačítkem na knize ji rovnou otevřete nebo změníte stav a hodnocení. Více knih vyberete s `Ctrl` nebo `Shift`.
 - Všechny zkratky najdete v nabídce **☰ → Klávesové zkratky**.
 
