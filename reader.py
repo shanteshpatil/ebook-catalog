@@ -2,6 +2,7 @@
 import bisect
 import collections
 import contextlib
+import functools
 import html
 import itertools
 import math
@@ -55,9 +56,11 @@ def finder(wanted):
     return re.compile(r"\s+".join("\xad?".join(map(re.escape, word)) for word in flat(wanted).split()))
 
 
-# An SVG from the book as it goes on the page, in pixels. One set in the line, usually a formula, has empty space around it:
-# above is the part over the drawing and whole the height with both; else whole is 0. fixed says that the book gave the size.
-Sketch = collections.namedtuple("Sketch", "drawing width height above whole fixed")
+# An SVG from the book as it goes on the page, in pixels. room is the size of the whole picture and top the empty space above
+# the drawing: the picture has whole pixels of the screen, or Qt would resample it and lose thin lines. One set in the line,
+# usually a formula, has the size of a font in letters: Qt puts it as deep under the line as that font goes. fixed says that
+# the book gave the size.
+Sketch = collections.namedtuple("Sketch", "drawing width height top room letters fixed")
 
 
 def picture_size(image):
@@ -68,17 +71,17 @@ def picture_size(image):
 
 def paint_sketch(sketch, look, ratio, column):
     """The drawing as a picture for the page. ratio is how many pixels of the screen make one of the page."""
-    width, height = sketch.width, sketch.whole or sketch.height
+    width, height = sketch.room
     if not sketch.fixed:
         ratio *= max(1, column / width)  # the style of the book can enlarge it
     ratio = min(ratio, math.sqrt(16e6 / (width * height)))
-    image = QImage(max(1, math.ceil(width * ratio)), max(1, math.ceil(height * ratio)), QImage.Format.Format_ARGB32_Premultiplied)
+    image = QImage(max(1, round(width * ratio)), max(1, round(height * ratio)), QImage.Format.Format_ARGB32_Premultiplied)
     dark = QColor(look["page"]).lightness() < 128
     image.fill(QColor("white") if dark and not sketch.drawing.plain else Qt.GlobalColor.transparent)
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.scale(ratio, ratio)
-    QSvgRenderer(sketch.drawing.data).render(painter, QRectF(0, sketch.above, width, sketch.height))
+    QSvgRenderer(sketch.drawing.data).render(painter, QRectF(0, sketch.top, sketch.width, sketch.height))
     if sketch.drawing.plain:
         painter.resetTransform()
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
@@ -643,9 +646,12 @@ class Page(QTextBrowser):
             image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(picture.name()))
             width, height = picture_size(image)
             sketch = self.sketches.get(picture.name())
-            in_line = bool(sketch and sketch.whole)
+            in_line = bool(sketch and sketch.letters)
             if in_line:
-                picture.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignBottom)
+                picture.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignBaseline)
+                picture.setFontFamilies(self.font().families())
+                picture.setProperty(QTextFormat.Property.FontPixelSize.value, sketch.letters)
+                picture.clearProperty(QTextFormat.Property.FontSizeAdjustment.value)
             sizes = QTextFormat.Property.ImageWidth.value, QTextFormat.Property.ImageHeight.value
             shares = [size for size in sizes if picture.doubleProperty(size) < 0]  # Qt cannot read percents, load takes care of the width
             for size in shares:
@@ -1758,6 +1764,12 @@ class Reader(QDialog):
         units = {"": 1, "px": 1, "pt": 4 / 3, "pc": 16, "in": 96, "cm": 96 / 2.54, "mm": 9.6 / 2.54,
                  "em": size, "rem": size, "ex": letters.xHeight()}
 
+        @functools.cache
+        def descent(big):
+            font = QFont(self.page.font())
+            font.setPixelSize(big)
+            return QFontMetricsF(font).descent()
+
         def pixels(value):
             match = re.fullmatch(r"([+-]?(?:\d+\.?\d*|\.\d+))([a-z]*)", value.strip().lower())
             return float(match[1]) * units[match[2]] if match and match[2] in units else None
@@ -1797,19 +1809,21 @@ class Reader(QDialog):
                 drop = letters.descent()
             if width > column:
                 width, height, drop = column, height * column / width, drop and drop * column / width
-            width, height, above, whole = max(width, 1), max(height, 1), 0, 0
+            width, height, pad, big = max(width, 1), max(height, 1), 0, 0
             if drop is not None:
-                # Qt puts the middle of a picture as high as the line on the middle of the line. Whatever is missing to that is empty.
-                middle = (letters.ascent() - letters.descent()) / 2
-                half = max(height - drop - middle, drop + middle, letters.height() / 2)
-                above, whole = half + middle - (height - drop), 2 * half
-            sketch = Sketch(svg, width, height, above, whole, fixed)
+                drop, big = min(drop, height), 1
+                while (deep := descent(big)) < drop:
+                    big = max(big + 1, int(big * drop / max(deep, 1)) - 1)
+                pad = deep - drop
+            ratio = self.page.devicePixelRatioF()
+            room = tuple(math.ceil(side * ratio - 0.01) / ratio for side in (width, height + pad))
+            sketch = Sketch(svg, width, height, max(room[1] - height - pad, 0), room, big, fixed)
             name = names.setdefault((source, *sketch[1:]), f"sketch:{len(names)}")
             self.page.sketches[name] = sketch
             kept = re.sub(r"""(?i)(?<![\w:-])src\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)""", "", tag[0][4:].rstrip("/>"))
             if fixed:
                 kept = re.sub(r"""(?i)(?<![\w:-])(?:width|height)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)""", "", kept)
-                kept = re.sub(r"(?i)(?<![\w-])(?=(?:width|height)\s*:)", "x-", kept) + f' width="{width:.2f}"'
+                kept = re.sub(r"(?i)(?<![\w-])(?=(?:width|height)\s*:)", "x-", kept) + f' width="{room[0]:.4f}"'
             return f'<img src="{name}"{re.sub(r"(?i)(?<![\w-])(?=vertical-align)", "x-", kept)}>'
         return re.sub(r"(?i)<img\b[^<>]*>", place, text)
 

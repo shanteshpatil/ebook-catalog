@@ -628,6 +628,7 @@ class Element:
         self.above, self.below = ABOVE.get(tag, 0), ABOVE.get(tag, 0)  # space in pixels
         self.rule = None  # width of a line, as an attribute
         self.gap = False  # an invisible line
+        self.breaks = False  # a <span> that the book makes a block, usually with a formula
         self.shift = ""  # style of raised or lowered text
         self.beside = parent.beside if parent else 0  # width of the block that text flows around, in pixels
         self.smallest = 0.8 if tag == "table" else parent.smallest if parent else 0.7
@@ -664,6 +665,7 @@ class Element:
         parent, css = self.parent, []
         self.root, self.raised = parent.root, parent.raised
         self.hidden = found.get("display") == "none" and self.tag != "body"
+        self.breaks = found.get("display") == "block" and self.tag == "span" and parent.tag == "p"
         # sizes
         self.scale, value = parent.scale * TAG_SIZES.get(self.tag, 1), found.get("font-size", "")
         if value in ("smaller", "larger"):
@@ -861,6 +863,7 @@ def styled(text, rules, size, wanted=STYLES, width=600):
     classes, names = {c for part in parts for c in part[1]}, {part[2] for part in parts}
     siblings = any("+" in rule[0] for found in index.values() for rule in found)
     known, out, work = {}, [], 0
+    paragraph, tail = 0, ""  # where in out the last <p> begins, and one that goes on after a block inside it
     below = 0  # space under an element that just ended; Qt forgets it, so the next one gets it above
     stack = [[Element(None, None, ""), "", 0, None]]  # element, tag, where it starts in out, the child before
     for piece in re.finditer(r"<(/?)([A-Za-z][\w:-]*+)([^<>]*+)>|[^<]++|<", text):
@@ -878,6 +881,12 @@ def styled(text, rules, size, wanted=STYLES, width=600):
             if at:
                 if any(s[0].box for s in stack[at:]):
                     out.append(END_BOX)
+                if stack[at][0].breaks and not any(s[0].hidden for s in stack):
+                    out[-1] = "</div>"
+                    paragraph = len(out)
+                    out.append(tail)
+                elif tag == "p" and tail and out[paragraph] == tail and not "".join(out[paragraph + 1:-1]).strip():
+                    out[paragraph] = out[-1] = ""  # nothing follows the block
                 hidden = next((s[2] for s in stack[at:at + 1] if s[0].hidden), None)
                 if tag in ("div", "blockquote") and hidden is None:
                     below = max(below, stack[at][0].below)
@@ -956,6 +965,16 @@ def styled(text, rules, size, wanted=STYLES, width=600):
             for entry in stack[around:]:
                 entry[2] += 1
             continue
+        if element.breaks and not any(s[0].hidden for s in stack):
+            if not "".join(out[paragraph + 1:]).strip() and not re.search(r"(?i)\s(?:id|name)\s*+=", out[paragraph]):
+                out[paragraph] = ""  # nothing stands before the block
+            else:
+                out.append("</p>")
+            space = f"margin-top: {0.5 * size:.0f}px; margin-bottom: {0.5 * size:.0f}px"
+            whole = f'<div align="{element.align or "left"}"' + with_style(re.sub(r"(?i)(?<![\w:-])align\s*+=", "x-align=", attributes), f"{css}; {space}" if css else space) + ">"
+        elif tag == "p":
+            paragraph = len(out)
+            tail = "<p" + with_style(re.sub(r"(?i)(?<![\w:-])(?:id|name)\s*+=", "x-id=", whole[2:-1]), "text-indent: 0px; margin-top: 0px") + ">"
         out.append(whole)
     if any(s[0].box for s in stack):
         out.append(END_BOX)

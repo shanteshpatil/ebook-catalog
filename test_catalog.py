@@ -525,7 +525,7 @@ class Formats(Base):
         whole = '<rect x="-100" y="-100" width="300" height="300"/>'
         drawing = catalog.safe_svg(f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 90">
             <svg x="30" y="30" width="30" height="30" viewBox="0 0 5 5">{whole}</svg></svg>""".encode())
-        sketch = reader_module.Sketch(drawing, 90, 90, 0, 0, True)
+        sketch = reader_module.Sketch(drawing, 90, 90, 0, (90, 90), 0, True)
         image = reader_module.paint_sketch(sketch, {"page": "#ffffff", "text": "#000000"}, 1, 500)
         self.assertEqual([image.pixelColor(x, y).alpha() for x, y in ((45, 45), (15, 45), (75, 45), (45, 15), (45, 75))], [255, 0, 0, 0, 0])
 
@@ -1382,6 +1382,47 @@ class Windows(Base):
                 corner = sizes[2][1].pixelColor(1, 1)
                 self.assertEqual(corner, QColor("#c00000"))  # a drawing in colours keeps them
                 reader.close()
+
+    def test_formulas_of_different_height_share_a_line(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0H10V10H0Z"/></svg>'
+        cases = [(20, 0), (80, 40), (12, 4), (50, 10)]  # height and depth under the line
+        body = "".join(f'<img src="f.svg" style="width: 20px; height: {height}px; vertical-align: -{deep}px"/> ' for height, deep in cases)
+        make_epub(self.lib / "a.epub", body=f"<p>x {body}x</p>", extra=[("O/f.svg", svg)])
+        for spacing in (1.3, 2.0):
+            self.cat.set("reader_spacing", spacing)
+            reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+            reader.resize(900, 700)
+            reader.show()
+            qt.processEvents()
+            document = reader.page.document()
+            block = document.begin()
+            line = block.layout().lineAt(0)
+            baseline = document.documentLayout().blockBoundingRect(block).top() + line.y() + line.ascent()
+            shot, ink = reader.page.viewport().grab().toImage(), QColor(reader.look["text"]).lightness()
+            for number, (height, deep) in enumerate(cases):
+                x = int(document.documentMargin() + line.cursorToX(2 + 2 * number)[0]) + 10
+                rows = [y for y in range(shot.height()) if abs(shot.pixelColor(x, y).lightness() - ink) < 20]
+                self.assertAlmostEqual(rows[-1] + 1, baseline + deep, delta=1.5)
+                self.assertAlmostEqual(len(rows), height, delta=1)
+            reader.close()
+
+    def test_block_inside_a_paragraph_has_a_line_of_its_own(self):
+        rules = [(".e", "display: block; text-align: center")]
+        text = catalog.styled('<p id="a" align="justify">x <span class="e"><b>f</b></span> y</p><p><span class="e">g</span></p>', rules, 18)
+        self.assertEqual(re.sub(r"<(/?\w+)[^<>]*>", r"<\1>", text), "<p>x </p><div><b>f</b></div><p> y</p><div>g</div>")
+        self.assertEqual((text.count('align="center"'), len(re.findall(r"\sid=", text))), (2, 1))
+        self.assertIn("text-indent: 0px", text)
+        hidden = catalog.styled('<p>x<i style="display: none"><span class="e">f</span></i>y</p>', rules, 18)
+        self.assertEqual(hidden, "<p>xy</p>")
+        for normalize in (True, False):
+            self.cat.set("reader_normalize", normalize)
+            make_epub(self.lib / "a.epub", body='<style>.e { display: block; text-align: center }</style><p>x <span class="e">'
+                      '<img src="img/cover.png" width="50"/></span> y</p><p>z</p>')
+            reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+            blocks = [reader.page.document().findBlockByNumber(number) for number in range(4)]
+            self.assertEqual([block.text().strip() for block in blocks], ["x", "\ufffc", "y", "z"])
+            self.assertTrue(blocks[1].blockFormat().alignment() & Qt.AlignmentFlag.AlignHCenter)
+            reader.close()
 
     def test_small_caption_has_even_lines_and_ends_before_the_heading(self):
         image, buffer = QImage(300, 200, QImage.Format.Format_RGB32), QBuffer()

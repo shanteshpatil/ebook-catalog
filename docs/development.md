@@ -96,7 +96,8 @@ Turning pages does not change the text. `Page.paginate()` cuts the finished docu
 - Qt lays out a long text bit by bit. Changing a paragraph before it has finished can leave the end of the section invisible, so call `documentSize()` first, as `Page.fit()` does. The scroll bar ends too early for the same reason; go to a place with `Page.scroll_to()`.
 - Make changes to the document inside one edit block. Otherwise Qt lays out the whole text after each of them.
 - It takes `justify` only from the `align` attribute, and lengths in CSS only in pixels.
-- It cannot place a picture at a given height in the line. With `AlignBottom` a picture at least as high as the line has its middle on the middle of the line, so `sketch()` adds empty space above or under the drawing.
+- It cannot place a picture at a given height in the line. With `AlignBaseline` it stands as deep under the line as the font of its character goes, so `sketch()` finds the font size that fits the depth. The other alignments move it when the line holds something taller.
+- It does not know `display: block` on a `<span>`, which books use for formulas on a line of their own; `styled()` ends the paragraph and begins another after it.
 - Its SVG leaves out a drawing inside a drawing; `safe_svg()` turns it into a `symbol`.
 - It forgets the bottom margin of `div` and `blockquote`; `styled()` hands it to the next element.
 - It knows neither `display: none` nor small capitals that look right; `styled()` cuts out the first and builds the second.
