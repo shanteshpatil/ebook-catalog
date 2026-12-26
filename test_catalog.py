@@ -2,6 +2,7 @@
 import ast
 import bisect
 import hashlib
+import io
 import os
 import pathlib
 import re
@@ -1410,7 +1411,7 @@ class Windows(Base):
                     while not parts.atEnd():
                         if parts.fragment().charFormat().isImageFormat():
                             look = parts.fragment().charFormat().toImageFormat()
-                            sizes.append((look, document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(look.name()))))
+                            sizes.append((look, reader.page.picture(QUrl(look.name()))))
                         parts += 1
                     block = block.next()
                 self.assertEqual([look.width() for look, _ in sizes[:3]], [40, 60, 0])
@@ -2057,6 +2058,29 @@ class Windows(Base):
         for size in ((1, 1), (1, 300), (300, 1)):
             for paper in ("white", "black", None):
                 reader_module.on_page(catalog.read_picture(self.picture(lambda painter: None, size, paper)), look)
+
+    def test_only_shown_pictures_are_decoded(self):
+        """A chapter with hundreds of formulas would open slowly. Copied text takes the real pictures along."""
+        formula = self.picture(lambda painter: painter.drawText(20, 80, "x = a"), paper="white")
+        make_epub(self.lib / "a.epub", body="".join(f'<p>Text</p><p><img src="f{i}.png"/></p>' for i in range(60)),
+                  extra=[(f"O/f{i}.png", formula) for i in range(60)])
+        with mock.patch.object(catalog, "read_picture", side_effect=catalog.read_picture) as decoded:
+            reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+            reader.show()
+            qt.processEvents()
+            shot = reader.page.viewport().grab()
+            self.assertGreater(decoded.call_count, 0)
+            self.assertLess(decoded.call_count, 20)
+            before = decoded.call_count
+            self.assertEqual(reader.page.viewport().grab().toImage(), shot.toImage())
+            self.assertEqual(decoded.call_count, before)
+        reader.page.selectAll()
+        data = reader.page.createMimeDataFromSelection().data("application/vnd.oasis.opendocument.text")
+        with zipfile.ZipFile(io.BytesIO(bytes(data))) as copied:
+            pictures = [copied.read(name) for name in copied.namelist() if name.startswith("Pictures/")]
+        self.assertTrue(pictures)
+        self.assertGreater(QImage.fromData(pictures[0]).depth(), 1)
+        reader.close()
 
     def test_formula_in_pixels_stands_in_its_line(self):
         """The height and the depth come from the style of the picture, a class, an element around it, or the old align."""

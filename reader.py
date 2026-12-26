@@ -8,11 +8,12 @@ import math
 import re
 import time
 
-from PySide6.QtCore import (QEasingCurve, QEvent, QLocale, QMargins, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, QTimer,
-                            QUrl, QVariantAnimation, Qt, Signal)
+from PySide6.QtCore import (QBuffer, QEasingCurve, QEvent, QIODevice, QLocale, QMargins, QMimeData, QPoint, QPointF, QRect,
+                            QRectF, QSignalBlocker, QSize, QTimer, QUrl, QVariantAnimation, Qt, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontInfo, QFontMetricsF, QIcon, QImage, QKeySequence,
                            QPainter, QPixmap, QPyTextObject, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor,
-                           QTextDocument, QTextFormat, QTextFrameFormat, QTextLength, QTextListFormat, QTextOption, QTextTable)
+                           QTextDocument, QTextDocumentWriter, QTextFormat, QTextFrameFormat, QTextLength, QTextListFormat,
+                           QTextOption, QTextTable)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter,
@@ -148,13 +149,28 @@ def is_svg(source):
     return source.startswith((catalog.INLINE_SVG, catalog.INLINE_MATH)) or bool(re.search(r"(?i)\.svg(?:[?#]|$)", source))
 
 
-def paint_sketch(sketch, look, ratio, column):
-    """The drawing as a picture for the page. ratio is how many pixels of the screen make one of the page."""
+def blank(size, ratio=1):
+    """What Qt gets for a picture until it is painted. The layout asks for its size only."""
+    image = QImage(size, QImage.Format.Format_Mono)
+    if not image.isNull():
+        image.fill(1)
+        image.setDevicePixelRatio(ratio)
+    return image
+
+
+def sketch_size(sketch, ratio, column):
+    """Size of the picture in pixels, and how many of them make one of the page. ratio is the one of the screen."""
     width, height = sketch.room
     if not sketch.fixed:
         ratio *= max(1, column / width)  # the style of the book can enlarge it
     ratio = min(ratio, math.sqrt(16e6 / (width * height)))
-    image = QImage(max(1, round(width * ratio)), max(1, round(height * ratio)), QImage.Format.Format_ARGB32_Premultiplied)
+    return QSize(max(1, round(width * ratio)), max(1, round(height * ratio))), ratio
+
+
+def paint_sketch(sketch, look, ratio, column):
+    """The drawing as a picture for the page."""
+    size, ratio = sketch_size(sketch, ratio, column)
+    image = QImage(size, QImage.Format.Format_ARGB32_Premultiplied)
     painted = sketch.drawing.plain is None  # not a drawing but a picture made of pixels
     image.fill(QColor("white") if is_dark(look) and not sketch.drawing.plain and not painted else Qt.GlobalColor.transparent)
     if painted:
@@ -180,11 +196,13 @@ def paint_sketch(sketch, look, ratio, column):
 
 
 class Pictures(QPyTextObject):
-    """Draws the pictures of a text. Qt shrinks them by leaving out pixels, which breaks thin lines and letters."""
-    KEPT = 100
+    """Draws the pictures of a text. Qt shrinks them by leaving out pixels, which breaks thin lines and letters.
+    They are decoded only here: a chapter can have hundreds of formulas and a few are seen at once."""
+    KEPT = 100e6  # bytes
 
     def __init__(self, page):
         super().__init__(page)
+        self.page = page
         self.layout, self.scaled = page.document().documentLayout(), {}
         self.usual = self.layout.handlerForObject(QTextFormat.ObjectTypes.ImageObject.value)
         self.layout.registerHandler(QTextFormat.ObjectTypes.ImageObject.value, self)
@@ -193,21 +211,25 @@ class Pictures(QPyTextObject):
         return self.usual.intrinsicSize(document, position, look)
 
     def drawObject(self, painter, place, document, position, look):
-        image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(look.toImageFormat().name()))
+        name = look.toImageFormat().name()
+        image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(name))
         screen = painter.deviceTransform()
         there = screen.mapRect(place)
         size = QSize(round(there.width()), round(there.height()))
         if not isinstance(image, QImage) or image.isNull() or size.isEmpty():
             self.usual.drawObject(painter, place, document, position, look)
             return
-        key = image.cacheKey(), size.width(), size.height()
+        key = name, size.width(), size.height()
         if key not in self.scaled:
+            image = self.page.picture(QUrl(name))
+            if image.isNull():
+                return  # damaged
             shown = image if image.size() == size else image.scaled(
                 size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
             shown = QImage(shown)  # its own ratio
             shown.setDevicePixelRatio(screen.m11())
             self.scaled[key] = shown
-            while len(self.scaled) > self.KEPT:
+            while len(self.scaled) > 1 and sum(kept.sizeInBytes() for kept in self.scaled.values()) > self.KEPT:
                 del self.scaled[next(iter(self.scaled))]
         corner = screen.inverted()[0].map(QPointF(round(there.x()), round(there.y())))  # else Qt would resample it once more
         painter.drawImage(corner, self.scaled[key])
@@ -526,14 +548,49 @@ class Page(QTextBrowser):
 
     def loadResource(self, kind, url):
         if sketch := self.sketches.get(url.toString()):
-            return paint_sketch(sketch, self.look, self.devicePixelRatioF(), self.column())
+            return blank(*sketch_size(sketch, self.devicePixelRatioF(), self.column()))
         if self.book and kind == QTextDocument.ResourceType.ImageResource.value:
-            try:
-                data = self.book.resource(self.chapter, url.toString(QUrl.ComponentFormattingOption.FullyEncoded))
-            except Exception:
-                data = None
-            return on_page(catalog.read_picture(data), self.look) if data else QImage()
+            data = self.picture_data(url)
+            return blank(catalog.picture_size(data)) if data else QImage()
         return b""
+
+    def createMimeDataFromSelection(self):
+        """Copied text takes its pictures along, so it needs the real ones."""
+        chosen, usual, copied = self.textCursor(), super().createMimeDataFromSelection(), QTextDocument()
+        names, block = set(), self.document().findBlock(chosen.selectionStart())
+        while block.isValid() and block.position() < chosen.selectionEnd():
+            parts = block.begin()
+            while not parts.atEnd():
+                look, at = parts.fragment().charFormat(), parts.fragment().position()
+                if look.isImageFormat() and chosen.selectionStart() <= at < chosen.selectionEnd():
+                    names.add(look.toImageFormat().name())
+                parts += 1
+            block = block.next()
+        if not names:
+            return usual
+        for url in map(QUrl, names):
+            copied.addResource(QTextDocument.ResourceType.ImageResource.value, url, self.picture(url))
+        QTextCursor(copied).insertFragment(chosen.selection())
+        data, written = QMimeData(), QBuffer()
+        written.open(QIODevice.OpenModeFlag.WriteOnly)
+        QTextDocumentWriter(written, b"odf").write(copied)
+        data.setText(usual.text())
+        data.setHtml(usual.html())
+        data.setData("application/vnd.oasis.opendocument.text", written.data())
+        return data
+
+    def picture_data(self, url):
+        try:
+            return self.book.resource(self.chapter, url.toString(QUrl.ComponentFormattingOption.FullyEncoded))
+        except Exception:
+            return None
+
+    def picture(self, url):
+        """The picture itself, in the colours of the page."""
+        if sketch := self.sketches.get(url.toString()):
+            return paint_sketch(sketch, self.look, self.devicePixelRatioF(), self.column())
+        data = self.picture_data(url)
+        return on_page(catalog.read_picture(data), self.look) if data else QImage()
 
     def typeset(self, text, normalize, styled):
         self.captions, self.headings, self.credits, self.pages, self.pictures = [], [], [], None, None
@@ -2015,7 +2072,7 @@ class Reader(QDialog):
             try:
                 data, sizes = self.book.resource(page.chapter, source), ()
                 if not is_svg(source):
-                    own = catalog.picture_reader(data).size()
+                    own = catalog.picture_size(data)
                     return None if own.isEmpty() else (catalog.Drawing(data, str(own.width()), str(own.height()), own.toTuple(), None),)
                 if source.startswith(catalog.INLINE_MATH):
                     data, *sizes = formulas.draw(data, catalog.is_block(data))

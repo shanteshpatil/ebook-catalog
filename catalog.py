@@ -136,6 +136,14 @@ def picture_reader(data):
     return reader
 
 
+def picture_size(data):
+    """The size of a picture without decoding it. Empty when it is not usable."""
+    reader = picture_reader(data)
+    size = reader.size()
+    usable = bytes(reader.format().data()).decode() in PICTURES and size.width() * size.height() * 4 <= QImageReader.allocationLimit() * MB
+    return size if usable else QSize()
+
+
 def read_picture(data, limit=None):
     """Decode a picture from a book, scaled down to the limit. The image is null when it is not usable."""
     reader = picture_reader(data)
