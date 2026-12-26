@@ -1425,11 +1425,11 @@ class Reader(QDialog):
 
     def show_end(self):
         self.end = QFrame(objectName="end")
-        cover, picture = QLabel(), cover_pixmap(self.entry, QSize(200, 300))
+        cover, picture = QLabel(), cover_pixmap(self.entry, QSize(200, 300), self.devicePixelRatioF())
         strip = Strip(self.entry["progress"] or 0, self.look)  # from where this sitting began
         if picture:
             cover.setPixmap(picture)
-            strip.setFixedWidth(picture.width())
+            strip.setFixedWidth(picture.deviceIndependentSize().toSize().width())
         strip.setVisible(bool(picture))
         title, author = Heading(self.entry["title"]), label(self.entry["author"] or tr("Neznámý autor"), muted=True)
         note = label(tr("Označeno jako přečtené. Přečtených knih v katalogu: {}").format(self.settings.count_read()), muted=True)
@@ -1528,7 +1528,7 @@ class Reader(QDialog):
             row, names = QHBoxLayout(), QVBoxLayout()
             row.setSpacing(12)
             names.setSpacing(2)
-            if picture := cover_pixmap(self.entry, QSize(44, 66)):
+            if picture := cover_pixmap(self.entry, QSize(44, 66), self.devicePixelRatioF()):
                 cover = QLabel()
                 cover.setPixmap(picture)
                 row.addWidget(cover)

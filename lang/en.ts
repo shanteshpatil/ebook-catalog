@@ -148,6 +148,10 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
         <translation>The catalog could not be opened or saved. Try again in a moment.</translation>
     </message>
     <message>
+        <source>PDF je chráněné heslem, proto z něj nejde načíst název ani obálku. Otevřete ho ve svém prohlížeči PDF.</source>
+        <translation>The PDF is protected with a password, so its title and cover cannot be read. Open it in your PDF viewer.</translation>
+    </message>
+    <message>
         <source>Soubor je poškozený nebo neúplný. Zkuste ho stáhnout znovu.</source>
         <translation>The file is damaged or incomplete. Try downloading it again.</translation>
     </message>
