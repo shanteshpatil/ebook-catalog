@@ -35,6 +35,10 @@ import widgets
 qt = QApplication([])
 
 
+def is_half(look):
+    return look.maximumWidth().type() == QTextLength.Type.PercentageLength and round(look.maximumWidth().rawValue()) == 50
+
+
 def picture(kind="PNG", width=600, height=900):
     image = QImage(width, height, QImage.Format.Format_RGB32)
     image.fill(Qt.GlobalColor.darkGreen)
@@ -468,9 +472,9 @@ class Formats(Base):
         self.assertTrue(book.html(0).endswith("</p></div>"), book.html(0))
 
     def test_endless_tags_do_not_freeze(self):
-        for tag in ("<!--", "<script ", "<style ", "<image ", "<body ", "<font "):
+        for tag in ("<!--", "<script ", "<style ", "<image ", "<body ", "<font ", "<svg ", "<svg>", "<svg><title>", "<svg></svg>"):
             start = time.perf_counter()
-            catalog.usual_size([catalog.body_html(tag * 20000)])
+            catalog.usual_size([catalog.body_html(catalog.inline_drawings(tag * 20000)[0])])
             self.assertLess(time.perf_counter() - start, 2, tag)
         start = time.perf_counter()
         self.assertEqual(catalog.plain_text("a" + " " * 200000 + "b \n\n \t c<br>d")[-6:], " b\nc\nd")
@@ -488,6 +492,54 @@ class Formats(Base):
         self.assertTrue(catalog.read_picture(svg).isNull())
         for kind in ("PNG", "JPG", "BMP"):
             self.assertEqual(catalog.read_picture(picture(kind)).width(), 600)
+
+    def test_drawings_are_safe(self):
+        def svg(body, attributes='viewBox="0 0 10 10"'):
+            return f"""<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" {attributes}>{body}</svg>""".encode()
+
+        risky = svg('<image xlink:href="file:///C:/secret.png"/><script>x</script><foreignObject/><animate/><use xlink:href="other.svg#a"/>'
+                    '<rect onload="x()" fill="url(http://example.com/a)" style="fill: URL( \'a.svg\')"/><style>@import "a.css";</style>'
+                    '<style>.a { fill: u\\72l(a) }</style><filter/><g><a xlink:href="https://example.com/"><path d="M0 0"/></a></g>')
+        safe = catalog.safe_svg(risky).data.decode()
+        for word in ("secret", "script", "foreign", "animate", "other", "onload", "example", "a.svg", "import", "72l", "filter", "image"):
+            self.assertNotIn(word, safe)
+        self.assertIn("<path", safe)
+        kept = catalog.safe_svg(svg('<linearGradient id="g"/><style>.a{fill:url(#g)}</style><use xlink:href="#p"/>')).data.decode()
+        self.assertIn("url(#g)", kept)
+        self.assertIn('href="#p"', kept)
+        self.assertTrue(catalog.safe_svg(svg('<g fill="currentColor" stroke="none"><path style="fill: #000"/></g>')).plain)
+        for colourful in ('<g fill="red"/>', '<g style="stroke:#c00"/>', "<style>.a{fill:#fff}</style>"):
+            self.assertFalse(catalog.safe_svg(svg(colourful)).plain, colourful)
+        self.assertEqual(catalog.safe_svg(svg("", 'width="20px" height="10"'))[1:4], ("20px", "10", (20, 10)))
+
+        bomb = '<g id="a0"><path d="M0 0"/></g>' + "".join(
+            f'<g id="a{n}">' + f'<use xlink:href="#a{n - 1}"/>' * 10 + "</g>" for n in range(1, 12))
+        start = time.perf_counter()
+        for bad in (svg(bomb), svg('<g id="a"><use href="#a"/></g>'), svg("<g>" * 5000 + "</g>" * 5000), b"<html/>", b"<svg"):
+            with self.assertRaises((ValueError, ET.ParseError)):
+                catalog.safe_svg(bad)
+        self.assertLess(time.perf_counter() - start, 2)
+
+    def test_drawing_in_a_drawing_is_cut_to_its_window(self):
+        """MathJax makes tall brackets this way and Qt would leave them out."""
+        whole = '<rect x="-100" y="-100" width="300" height="300"/>'
+        drawing = catalog.safe_svg(f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 90">
+            <svg x="30" y="30" width="30" height="30" viewBox="0 0 5 5">{whole}</svg></svg>""".encode())
+        sketch = reader_module.Sketch(drawing, 90, 90, 0, 0, True)
+        image = reader_module.paint_sketch(sketch, {"page": "#ffffff", "text": "#000000"}, 1, 500)
+        self.assertEqual([image.pixelColor(x, y).alpha() for x, y in ((45, 45), (15, 45), (75, 45), (45, 15), (45, 75))], [255, 0, 0, 0, 0])
+
+    def test_drawings_written_in_the_text(self):
+        body = ('<!-- <svg></svg> --><p>a <svg:svg viewBox="0 0 4 2" id="f" style="width: 2em"><title>Kruh</title><svg:g epub:type="x">&nbsp;<svg/></svg:g>'
+                '</svg:svg> b</p><svg width="4" height="2"><style>.a{fill:red}</style><use xlink:href="#x"/></svg><svg><image href="img/cover.png"/></svg>')
+        make_epub(self.lib / "a.epub", body=body)
+        book = catalog.open_book(self.lib / "a.epub", "epub")
+        self.addCleanup(book.close)
+        text = book.html(0)
+        self.assertIn('<p>a <img src="inline-svg:1" id="f" style="width: 2em" alt="Kruh"/> b</p><img src="inline-svg:2"/>', text)
+        self.assertIn('<img src="img/cover.png">', text)
+        self.assertEqual(catalog.safe_svg(book.resource(0, "inline-svg:1")).box, (4, 2))
+        self.assertIn(b"fill:red", catalog.safe_svg(book.resource(0, "inline-svg:2")).data)
 
     def test_huffman_text(self):
         # Two 8 bit codes: 0xFF -> phrase 0, 0xFE -> phrase 1. Phrase 1 is itself compressed.
@@ -1280,6 +1332,56 @@ class Windows(Base):
         self.assertEqual([line.strip() for line in reader.page.document().toRawText().split("\u2029")],
                          ["\ufffc", "Foto\u2028popisek", "před", "\ufffc", "po", "znak \ufffc v textu", "\ufffc", "dole"])
         reader.close()
+
+    def test_drawings_on_the_page(self):
+        square = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"{}><path d="M0 0H10V10H0Z"{}/></svg>'
+        body = ('<p>x<img src="f.svg" style="width: 40px; height: 20px; vertical-align: -5px"/>x</p><p>x<img src="f.svg" style="height: 60px; vertical-align: -30px"/>x</p>'
+                '<p><img src="g.svg"/></p><p>x<img src="broken.svg" alt="a &lt; b"/></p><p>x<img src="none.svg" data-tex="y"/></p>'
+                '<p><img src="wide.svg"/></p><p><img src="f.svg" style="width: 50%"/></p>')
+        make_epub(self.lib / "a.epub", body=body, extra=[
+            ("O/f.svg", square.format("", "")), ("O/g.svg", square.format(' width="30pt" height="30pt"', ' fill="#c00000"')),
+            ("O/wide.svg", square.format(' width="28000px" height="28000px"', "")), ("O/broken.svg", "<svg")])
+        for normalize in (True, False):
+            for page in ("light", "dark"):
+                self.cat.set("reader_normalize", normalize)
+                self.cat.set("reader_page", page)
+                reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+                reader.resize(900, 900)
+                reader.show()
+                qt.processEvents()
+                document = reader.page.document()
+                sizes, block = [], document.begin()
+                while block.isValid():
+                    parts = block.begin()
+                    while not parts.atEnd():
+                        if parts.fragment().charFormat().isImageFormat():
+                            look = parts.fragment().charFormat().toImageFormat()
+                            sizes.append((look, document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(look.name()))))
+                        parts += 1
+                    block = block.next()
+                self.assertEqual([look.width() for look, _ in sizes[:3]], [40, 60, 0])
+                self.assertAlmostEqual(reader_module.picture_size(sizes[2][1])[0], 40, delta=1)
+                self.assertLessEqual(reader_module.picture_size(sizes[3][1])[0], reader.page.column() + 1)
+                self.assertTrue(is_half(sizes[4][0]))
+                self.assertIn("a < b", document.toPlainText())
+                self.assertIn("xy", document.toPlainText())
+
+                # The bottom of the drawing stands as far under the line as the book wants.
+                shot = reader.page.viewport().grab().toImage()
+                line = document.begin().layout().lineAt(0)
+                baseline = document.documentLayout().blockBoundingRect(document.begin()).top() + line.y() + line.ascent()
+                x = int(document.documentMargin() + line.cursorToX(1)[0]) + 20
+                ink, paper = QColor(reader.look["text"]), QColor(reader.look["page"])
+                ratio = shot.devicePixelRatio()
+                column = [shot.pixelColor(int(x * ratio), int(y * ratio)) for y in range(int(baseline) + 12)]
+                rows = [y for y, color in enumerate(column) if abs(color.lightness() - ink.lightness()) < 20]
+                self.assertAlmostEqual(rows[-1] + 1, baseline + 5, delta=1.5)
+                self.assertAlmostEqual(len(rows), 20, delta=2)
+                self.assertNotEqual(ink, paper)
+                self.assertAlmostEqual(line.height(), QFontMetricsF(reader.page.font()).height(), delta=7)
+                corner = sizes[2][1].pixelColor(1, 1)
+                self.assertEqual(corner, QColor("#c00000"))  # a drawing in colours keeps them
+                reader.close()
 
     def test_small_caption_has_even_lines_and_ends_before_the_heading(self):
         image, buffer = QImage(300, 200, QImage.Format.Format_RGB32), QBuffer()

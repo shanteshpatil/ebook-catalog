@@ -75,6 +75,8 @@ PARTS = [
     ("Kód", "<p>V textu <code>print(x)</code>.</p><pre>def soucet(a, b):\n    return a + b  # odsazeno mezerami</pre>"),
     ("Obrázky", f'<p>{LONG}</p><figure class="full"><img src="wide.png"/><figcaption>Popisek přes celou šířku</figcaption></figure>'
                 f'<p>{LONG}</p><p><img src="small.png"/></p><p>Malý v textu <img src="icon.png"/> zůstane na řádku.</p>'),
+    ("Kresby", '<p>Vzorec <img src="formula.svg" style="vertical-align: -.5ex; width: 6ex; height: 2.5ex"/> stojí na řádku.</p>'
+               '<p><img src="chart.svg"/></p><p>V textu <svg viewBox="0 0 10 10" width="1em" height="1em"><circle cx="5" cy="5" r="4"/></svg>.</p>'),
     ("Obtékání", f'<p><img class="left" src="small.png"/>Vlevo. {LONG * 2}</p><p><img class="right" src="small.png"/>Vpravo. {LONG * 2}</p>'
                  f'<div class="side"><img src="small.png"/><p class="note">Popisek plovoucího bloku, který má dva řádky.</p></div><p>Blok. {LONG * 3}</p>'
                  f'<div class="side broad"><img src="small.png"/></div><p>Moc široký. {LONG}</p>'),
@@ -82,6 +84,12 @@ PARTS = [
     ("Skryté", '<p>Vidět.</p><p class="hidden">NEVIDĚT</p>'),
     ("Rozbité styly", f'<p class="tiny">Drobné. {LONG}</p><p class="outside">Mimo stránku.</p><p class="far">Daleko vpravo.</p>'),
 ]
+
+
+FORMULA = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -20 60 25"><path d="M0 0L10 -20L20 0Z"/><path d="M25 -8h12v-2h-12z"/>'
+           '<path d="M42 0h10v-15h-10z"/></svg>')
+CHART = ('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="120"><path d="M10 5V110H290" fill="none" stroke="black"/>'
+         '<path d="M10 100L100 60L190 80L280 15" fill="none" stroke="#c02020" stroke-width="3"/></svg>')
 
 
 def picture(width, height):
@@ -103,6 +111,8 @@ def write(path):
         z.writestr("s.css", CSS)
         for name, size in (("wide", (400, 160)), ("small", (120, 90)), ("icon", (16, 16))):
             z.writestr(f"{name}.png", picture(*size))
+        z.writestr("formula.svg", FORMULA)
+        z.writestr("chart.svg", CHART)
 
 
 class Hide(QObject):
