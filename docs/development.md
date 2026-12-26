@@ -108,6 +108,7 @@ Turning pages does not change the text. `Page.paginate()` cuts the finished docu
 - Make changes to the document inside one edit block. Otherwise Qt lays out the whole text after each of them.
 - It takes `justify` only from the `align` attribute, and lengths in CSS only in pixels.
 - It cannot place a picture at a given height in the line. With `AlignBaseline` it stands as deep under the line as the font of its character goes, so `sketch()` finds the font size that fits the depth. The other alignments move it when the line holds something taller.
+- It shrinks a picture by leaving out its pixels, so thin lines and letters break. `Pictures` draws them instead, scaled smoothly to the pixels of the screen.
 - It does not know `display: block` on a `<span>`, which books use for formulas on a line of their own; `styled()` ends the paragraph and begins another after it.
 - Its SVG leaves out a drawing inside a drawing; `safe_svg()` turns it into a `symbol`.
 - It forgets the bottom margin of `div` and `blockquote`; `styled()` hands it to the next element.

@@ -8,11 +8,11 @@ import math
 import re
 import time
 
-from PySide6.QtCore import (QEasingCurve, QEvent, QLocale, QMargins, QPoint, QRectF, QSignalBlocker, QSize, QTimer,
+from PySide6.QtCore import (QEasingCurve, QEvent, QLocale, QMargins, QPoint, QPointF, QRectF, QSignalBlocker, QSize, QTimer,
                             QUrl, QVariantAnimation, Qt, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontInfo, QFontMetricsF, QIcon, QImage, QKeySequence,
-                           QPainter, QPixmap, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument,
-                           QTextFormat, QTextFrameFormat, QTextLength, QTextListFormat, QTextOption, QTextTable)
+                           QPainter, QPixmap, QPyTextObject, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor,
+                           QTextDocument, QTextFormat, QTextFrameFormat, QTextLength, QTextListFormat, QTextOption, QTextTable)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter,
@@ -91,6 +91,40 @@ def paint_sketch(sketch, look, ratio, column):
     return image
 
 
+class Pictures(QPyTextObject):
+    """Draws the pictures of a text. Qt shrinks them by leaving out pixels, which breaks thin lines and letters."""
+    KEPT = 100
+
+    def __init__(self, page):
+        super().__init__(page)
+        self.layout, self.scaled = page.document().documentLayout(), {}
+        self.usual = self.layout.handlerForObject(QTextFormat.ObjectTypes.ImageObject.value)
+        self.layout.registerHandler(QTextFormat.ObjectTypes.ImageObject.value, self)
+
+    def intrinsicSize(self, document, position, look):
+        return self.usual.intrinsicSize(document, position, look)
+
+    def drawObject(self, painter, place, document, position, look):
+        image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(look.toImageFormat().name()))
+        screen = painter.deviceTransform()
+        there = screen.mapRect(place)
+        size = QSize(round(there.width()), round(there.height()))
+        if not isinstance(image, QImage) or image.isNull() or size.isEmpty():
+            self.usual.drawObject(painter, place, document, position, look)
+            return
+        key = image.cacheKey(), size.width(), size.height()
+        if key not in self.scaled:
+            shown = image if image.size() == size else image.scaled(
+                size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            shown = QImage(shown)  # its own ratio
+            shown.setDevicePixelRatio(screen.m11())
+            self.scaled[key] = shown
+            while len(self.scaled) > self.KEPT:
+                del self.scaled[next(iter(self.scaled))]
+        corner = screen.inverted()[0].map(QPointF(round(there.x()), round(there.y())))  # else Qt would resample it once more
+        painter.drawImage(corner, self.scaled[key])
+
+
 class Page(QTextBrowser):
     """Shows book text. Images come from the open book only, never from disk or the network."""
     zoomed = Signal(int)
@@ -123,6 +157,7 @@ class Page(QTextBrowser):
 
     def __init__(self, **options):
         super().__init__(**options)
+        self.painted = Pictures(self)
         self.later = QTimer(self, singleShot=True, interval=150)  # the window is still changing its size
         self.later.timeout.connect(self.settle)
         self.verticalScrollBar().rangeChanged.connect(lambda: self.pages and self.show_page(self.index, self.mark))
@@ -415,6 +450,7 @@ class Page(QTextBrowser):
     def typeset(self, text, normalize, styled):
         self.captions, self.headings, self.credits, self.pages, self.pictures = [], [], [], None, None
         self.equations = []
+        self.painted.scaled.clear()
         self.setHtml(text)
         changes = QTextCursor(self.document())
         changes.beginEditBlock()  # all at once, or Qt would lay out the whole text after each of them

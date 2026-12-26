@@ -1989,6 +1989,26 @@ class Windows(Base):
         reader.note.close()
         reader.close()
 
+    def test_smaller_picture_is_smooth(self):
+        """Lines one pixel wide, like those of a formula, turn grey; Qt would leave some out and keep others black."""
+        stripes, buffer = QImage(900, 300, QImage.Format.Format_RGB32), QBuffer()
+        stripes.fill(QColor("white"))
+        for x in range(0, 900, 3):
+            for y in range(300):
+                stripes.setPixelColor(x, y, QColor("black"))
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        stripes.save(buffer, "PNG")
+        make_epub(self.lib / "a.epub", body='<p><img src="s.png" width="300"/></p>', extra=[("O/s.png", bytes(buffer.data()))])
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.show()
+        qt.processEvents()
+        page = reader.page
+        shot = page.viewport().grab().toImage()
+        middle, y = shot.width() // 2, int((page.document().documentMargin() + 40) * shot.devicePixelRatio())
+        shades = [shot.pixelColor(x, y).lightness() for x in range(middle - 50, middle + 50)]
+        self.assertTrue(all(140 < shade < 200 for shade in shades), shades)
+        reader.close()
+
     def test_name_of_a_table_stays_on_its_page(self):
         self.cat.set("reader_paged", True)
         table = '<table><caption>Tab. 1</caption><tr><th>Hlava</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>'
