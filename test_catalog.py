@@ -570,10 +570,10 @@ class Formats(Base):
         book = catalog.open_book(self.lib / "a.epub", "epub")
         self.addCleanup(book.close)
         text = book.html(0)
-        self.assertIn('<p>a <img src="inline-svg:1" id="f" style="width: 2em" alt="Kruh"/> b</p><img src="inline-svg:2"/>', text)
+        self.assertIn('<p>a <img src="inline-svg:0" id="f" style="width: 2em" alt="Kruh"/> b</p><img src="inline-svg:1"/>', text)
         self.assertIn('<img src="img/cover.png">', text)
-        self.assertEqual(catalog.safe_svg(book.resource(0, "inline-svg:1")).box, (4, 2))
-        self.assertIn(b"fill:red", catalog.safe_svg(book.resource(0, "inline-svg:2")).data)
+        self.assertEqual(catalog.safe_svg(book.resource(0, "inline-svg:0")).box, (4, 2))
+        self.assertIn(b"fill:red", catalog.safe_svg(book.resource(0, "inline-svg:1")).data)
 
     def test_formulas_written_in_the_text(self):
         body = ('<p>a <math id="f"><semantics><mn>1</mn><annotation encoding="application/x-tex">ZDROJ</annotation></semantics></math> b '
@@ -2966,6 +2966,86 @@ class Windows(Base):
             self.assertTrue(reader.page.loadResource(kind, url).isNull(), url)
         self.assertEqual(reader.page.loadResource(QTextDocument.ResourceType.StyleSheetResource.value, QUrl("c 1.xhtml")), b"")
         self.assertFalse(reader.page.loadResource(kind, QUrl("img/cover.png")).isNull())
+
+    def test_inline_svg_and_math_ignore_comments_and_case(self):
+        body = '<!-- <svg> --><p>Text</p><SVG><rect width="10" height="10"/></SVG><MATH><mi>x</mi></MATH>'
+        make_epub(self.lib / "a.epub", body=body)
+        book = catalog.open_book(self.lib / "a.epub", "epub")
+        self.addCleanup(book.close)
+        html_text = book.html(0)
+        self.assertIn('src="inline-svg:0"', html_text)
+        self.assertIn('src="inline-math:0"', html_text)
+        self.assertIn(b"<rect", catalog.safe_svg(book.resource(0, "inline-svg:0")).data)
+        self.assertTrue(formulas.draw(book.resource(0, "inline-math:0")))
+        self.assertIsNone(book.resource(0, "inline-svg:abc"))
+        self.assertIsNone(book.resource(0, "inline-svg:99"))
+        self.assertTrue(formulas.known("<MATH><mi>x</mi></MATH>"))
+        self.assertEqual(book.unsupported(), [])
+
+    def test_capitals_in_drawings(self):
+        make_epub(self.lib / "a.epub", body='<SVG><IMAGE HREF="img/cover.png"/></SVG>')
+        book = catalog.open_book(self.lib / "a.epub", "epub")
+        self.addCleanup(book.close)
+        self.assertIn('<img src="img/cover.png">', book.html(0))
+        drawing = catalog.safe_svg(catalog.inline_svg("<SVG><LINEARGRADIENT/><Rect/></svg>")).data
+        self.assertIn(b"<linearGradient", drawing)
+        self.assertIn(b"<rect", drawing)
+
+    def test_drawings_of_a_few_chapters_are_kept(self):
+        make_epub(self.lib / "a.epub", body="<svg><rect/></svg>")
+        book = catalog.open_book(self.lib / "a.epub", "epub")
+        self.addCleanup(book.close)
+        book.chapters = book.chapters * 6
+        with mock.patch.object(book, "text", wraps=book.text) as text:
+            for chapter in (0, 1, 2, 3) * 2:  # the open one and those that draw_ahead looks at
+                self.assertIsNotNone(book.resource(chapter, "inline-svg:0"))
+            self.assertEqual(text.call_count, 4)
+            for chapter in range(6):
+                book.resource(chapter, "inline-svg:0")
+        self.assertEqual(len(book.drawn), 4)
+
+    def test_damaged_picture_is_decoded_once(self):
+        make_epub(self.lib / "a.epub", body='<p><img src="img/cover.png"/></p>')
+        reader = app.Reader(None, "t", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        self.addCleanup(lambda: reader.done(0))
+        reader.show()
+        qt.processEvents()
+        reader.page.painted.scaled.clear()
+        with mock.patch.object(reader.page, "picture", return_value=QImage()) as picture_:
+            for _ in range(3):
+                reader.page.viewport().grab()
+        self.assertEqual(picture_.call_count, 1)
+
+    def test_position_keeps_clear_of_the_buttons(self):
+        make_epub(self.lib / "a.epub")
+        reader = app.Reader(None, "t", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        self.addCleanup(lambda: reader.done(0))
+        reader.show()
+        reader.undo.show()
+        reader.done_reading.show()
+        for width in (860, 300):
+            reader.resize(width, 700)
+            qt.processEvents()
+            self.assertLess(reader.undo.geometry().right(), reader.position.geometry().left())
+            self.assertLess(reader.position.geometry().right(), reader.done_reading.geometry().left())
+
+    def test_inline_svg_escapes_entities_and_drops_href_case_insensitively(self):
+        self.assertEqual(catalog.inline_svg("<svg><text>&alpha;</text></svg>"), "<svg><text>α</text></svg>".encode())
+        self.assertEqual(catalog.inline_svg("<svg><text>&LT;&AMP;</text></svg>"), b"<svg><text>&lt;&amp;</text></svg>")
+        self.assertEqual(catalog.inline_svg("<svg><text>&lt; &amp;</text></svg>"), b"<svg><text>&lt; &amp;</text></svg>")
+        svg = catalog.safe_svg(b'<svg xmlns="http://www.w3.org/2000/svg"><a HREF="https://evil.com"/></svg>')
+        self.assertNotIn(b"evil.com", svg.data)
+
+    def test_open_hit_ignores_missing_hit_and_show_note_survives_bad_rules(self):
+        make_epub(self.lib / "a.epub")
+        reader = app.Reader(None, "t", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        self.addCleanup(lambda: reader.done(0))
+        reader.open_hit(QUrl("99-99"))  # must not raise StopIteration
+        with mock.patch.object(reader.book, "rules", side_effect=RuntimeError("bad css")):
+            reader.show_note(0, "n1", "<p>Poznámka</p>")
+        note_browser = next(w for w in reader.findChildren(QTextBrowser) if w.accessibleName() == "Text poznámky")
+        self.assertIn("Poznámka", note_browser.toPlainText())
+        note_browser.window().close()
 
 
 if __name__ == "__main__":

@@ -207,7 +207,7 @@ def safe_svg(data):
         new.text, new.tail = old.text, old.tail
         for name, value in old.attrib.items():
             name = name.rsplit("}", 1)[-1]
-            if inside(value) and not name.lower().startswith("on") and (name != "href" or value.startswith("#")):
+            if inside(value) and not name.lower().startswith("on") and (name.lower() != "href" or value.startswith("#")):
                 new.set(name, value)
                 if name in ("fill", "stroke", "color", "stop-color"):
                     colours.add(value.strip().lower())
@@ -264,7 +264,7 @@ def safe_svg(data):
 def cut_out(text, name):
     """(start, end, attributes) of each outermost element with this name in a chapter."""
     depth, start = 0, None
-    for tag in re.finditer(rf"<(/?)(?:[\w-]+:)?{name}(?=[\s/>])([^<>]*)>", text):
+    for tag in re.finditer(rf"(?i)<(/?)(?:[\w-]+:)?{name}(?=[\s/>])([^<>]*)>", text):
         if not tag[1]:
             depth += not tag[2].endswith("/")
             start = start or tag
@@ -287,8 +287,8 @@ def inline_drawings(text):
     out, found, last = [], [], 0
     for start, end, attributes in cut_out(text, "svg"):
         svg = text[start:end]
-        if not re.search(r"<(?:[\w-]+:)?image\b", svg):
-            title = re.search(r"<(?:[\w-]+:)?title\b[^<>]*>([^<>]*)<", svg)
+        if not re.search(r"(?i)<(?:[\w-]+:)?image\b", svg):
+            title = re.search(r"(?i)<(?:[\w-]+:)?title\b[^<>]*>([^<>]*)<", svg)
             about = attribute(attributes, "aria-label") or title and " ".join(title[1].split())
             out += [text[last:start], stand_in(f"{INLINE_SVG}{len(found)}", attributes, about)]
             found.append(svg)
@@ -322,10 +322,12 @@ def is_block(formula):
 
 def inline_svg(svg):
     """A drawing cut out of a chapter as a document of its own, with the names that the chapter declares around it."""
+    cased = {tag.lower(): tag for tag in SVG_TAGS}  # HTML does not mind capitals, XML does
+    svg = re.sub(r"(</?(?:[\w-]+:)?)([A-Za-z]\w*)", lambda tag: tag[1] + cased.get(tag[2].lower(), tag[2]), svg)
     head = re.match(r"<[^<>]*?(?=/?>)", svg)[0]
     names = set(re.findall(r"[<\s/]([A-Za-z][\w.-]*):[A-Za-z]", svg)) - {"xml", "xmlns"}
     missing = "".join(f' xmlns:{name}="x-{name}"' for name in sorted(names) if f"xmlns:{name}" not in head)
-    svg = re.sub(r"&(?!(?:amp|lt|gt|quot|apos|#\w+);)\w+;", lambda entity: html.unescape(entity[0]), svg)
+    svg = re.sub(r"&(?!(?:amp|lt|gt|quot|apos|#\w+);)\w+;", lambda entity: html.escape(html.unescape(entity[0])), svg)
     return (head + missing + svg[len(head):]).encode()
 
 
@@ -355,9 +357,8 @@ def from_right(language):
 
 
 class Epub:
-    drawn = None, [], []  # a chapter with the drawings and the formulas written right in it
-
     def __init__(self, path):
+        self.drawn = {}  # chapter -> (inline drawings, inline formulas)
         self.zip = zipfile.ZipFile(path)
         try:
             self.names = {n.lower(): n for n in self.zip.namelist()}
@@ -456,7 +457,8 @@ class Epub:
                 text = self.text(index)
             except Exception:  # the reader says so in its place
                 continue
-            math = math or bool(MATH.search(text)) and not all(map(formulas.known, inline_formulas(without_hidden(text))[1]))
+            if not math and MATH.search(text):
+                math = not all(map(formulas.known, inline_formulas(without_hidden(text))[1]))
             turned += any(attribute(tag, "dir").lower() == "rtl" for tag in re.findall(r"(?i)<(?:html|body)\b([^<>]*)>", text))
         direction = next((attr(e, "page-progression-direction") for e in self.package.iter() if local(e) == "spine"), "").lower()
         right = (direction == "rtl" or metas.get("primary-writing-mode", "").lower().endswith("-rl")
@@ -503,7 +505,7 @@ class Epub:
         return [(tr("Část {}").format(i + 1), i, "", 0) for i in range(len(self.chapters))]
 
     def html(self, index, normalize=False):
-        text = free_equations(join_numbers(body_html(inline_formulas(inline_drawings(self.text(index))[0])[0])))
+        text = free_equations(join_numbers(body_html(inline_formulas(inline_drawings(without_hidden(self.text(index), styles=False))[0])[0])))
         return without_blank_note(text) if normalize else text
 
     def text(self, index):
@@ -562,11 +564,19 @@ class Epub:
 
     def resource(self, index, url):
         if url.startswith((INLINE_SVG, INLINE_MATH)):
-            if self.drawn[0] != index:
-                text, drawings = inline_drawings(self.text(index))
-                self.drawn = index, drawings, inline_formulas(text)[1]
-            number = int(url.partition(":")[2])
-            return inline_svg(self.drawn[1][number]) if url.startswith(INLINE_SVG) else self.drawn[2][number]
+            if index not in self.drawn:
+                text, drawings = inline_drawings(without_hidden(self.text(index), styles=False))
+                self.drawn[index] = drawings, inline_formulas(text)[1]
+                while len(self.drawn) > 4:
+                    del self.drawn[next(iter(self.drawn))]
+            number_text = url.partition(":")[2]
+            if not (number_text.isascii() and number_text.isdigit()):
+                return None
+            number = int(number_text)
+            drawings, maths = self.drawn[index]
+            if url.startswith(INLINE_SVG):
+                return inline_svg(drawings[number]) if number < len(drawings) else None
+            return maths[number] if number < len(maths) else None
         name = self.locate(self.chapters[index], url)
         return zip_read(self.zip, name, 30 * MB) if name else None
 
@@ -1063,10 +1073,11 @@ def css_fonts(css):
     return found
 
 
-def without_hidden(text):
+def without_hidden(text, styles=True):
     """Cut out scripts, styles and comments. A single regular expression would take minutes on many that never end."""
     kept, at, endless = [], 0, set()
-    for start in re.finditer(r"(?i)<(?:(script|style)\b|!--)", text):
+    pattern = r"(?i)<(?:(script|style)\b|!--)" if styles else r"(?i)<(?:(script)\b|!--)"
+    for start in re.finditer(pattern, text):
         kind = (start[1] or "").lower()
         if start.start() < at or kind in endless:
             continue

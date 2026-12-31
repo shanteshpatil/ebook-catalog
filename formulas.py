@@ -22,18 +22,18 @@ TAG = re.compile(r"<(?:[\w.-]+:)?([A-Za-z][\w.-]*)")
 
 def known(markup):
     """Whether everything in a formula can be drawn. Quick, because all the formulas of a book are asked about."""
-    markup = re.sub(r"<(?:[\w.-]+:)?annotation\b[^<>]*>[^<>]*</[^<>]*>", "", markup)
-    if re.search(r"<(?:[\w.-]+:)?annotation-xml\b", markup):
+    markup = re.sub(r"(?i)<(?:[\w.-]+:)?annotation\b[^<>]*>[^<>]*</[^<>]*>", "", markup)
+    if re.search(r"(?i)<(?:[\w.-]+:)?annotation-xml\b", markup):
         try:
             markup = ET.tostring(tidy(parse(markup)), encoding="unicode")
         except (ValueError, ET.ParseError):
             return False
-    return all(tag in KNOWN or tag in OTHER for tag in TAG.findall(markup))
+    return all(tag.lower() in KNOWN or tag.lower() in OTHER for tag in TAG.findall(markup))
 
 
 def parse(markup):
     """The formula cut out of a book as a tree. The book can declare its prefixes and entities elsewhere."""
-    markup = re.sub(r"(</?)[\w.-]+:(?=[A-Za-z])", r"\1", markup)
+    markup = re.sub(r"(</?)(?:[\w.-]+:)?([A-Za-z][\w.-]*)", lambda tag: tag[1] + tag[2].lower(), markup)
     markup = re.sub(r"\s(?:xmlns(?::[\w.-]+)?|[\w.-]+:[\w.-]+)\s*=\s*(?:\"[^\"<>]*\"|'[^'<>]*')", "", markup)
     markup = re.sub(r"&(?!(?:amp|lt|gt|quot|apos|#\w+);)\w+;", lambda entity: html.escape(html.unescape(entity[0])), markup)
     return ET.fromstring(re.sub(r"&(?!#?\w+;)", "&amp;", markup))

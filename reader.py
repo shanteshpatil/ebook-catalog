@@ -235,7 +235,8 @@ class Pictures(QPyTextObject):
         if key not in self.scaled:
             image = self.page.picture(QUrl(name))
             if image.isNull():
-                return  # damaged
+                self.scaled[key] = image  # do not decode a damaged picture on every repaint
+                return
             shown = image if image.size() == size else image.scaled(
                 size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
             shown = QImage(shown)  # its own ratio
@@ -243,6 +244,8 @@ class Pictures(QPyTextObject):
             self.scaled[key] = shown
             while len(self.scaled) > 1 and sum(kept.sizeInBytes() for kept in self.scaled.values()) > self.KEPT:
                 del self.scaled[next(iter(self.scaled))]
+        if self.scaled[key].isNull():
+            return
         corner = screen.inverted()[0].map(QPointF(round(there.x()), round(there.y())))  # else Qt would resample it once more
         painter.drawImage(corner, self.scaled[key])
 
@@ -1352,14 +1355,17 @@ class Reader(QDialog):
         bottom = QGridLayout()
         bottom.setContentsMargins(16, 4, 16, 8)
         bottom.setRowMinimumHeight(0, 30)  # the same with and without the button
-        bottom.addWidget(self.position, 0, 0, 1, 3)
-        bottom.addWidget(self.done_reading, 0, 2)
+        bottom.addWidget(self.position, 0, 1)
+        bottom.addWidget(self.done_reading, 0, 2, Qt.AlignmentFlag.AlignRight)
         self.undo = QPushButton(tr("Zpět"), objectName="flat", autoDefault=False, toolTip=tr("Zpět na místo, odkud jste sem přišli") + " (Alt+←)")
         self.undo.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.undo.clicked.connect(self.go_back)
         self.undo.hide()
         bottom.addWidget(self.undo, 0, 0, Qt.AlignmentFlag.AlignLeft)
-        bottom.setColumnStretch(0, 1)
+        bottom.setColumnStretch(1, 1)
+        side_width = max(self.undo.sizeHint().width(), self.done_reading.sizeHint().width())
+        for column in (0, 2):  # keep the position centred without overlapping the buttons
+            bottom.setColumnMinimumWidth(column, side_width)
         self.split = split = QSplitter()
         for part in (self.side, self.search, self.page):
             split.addWidget(part)
@@ -1747,7 +1753,9 @@ class Reader(QDialog):
     def open_hit(self, url):
         """The link names the place in the book; its number in the list changes while the search goes on."""
         place = tuple(map(int, url.toString().split("-")))
-        self.show_hit(next(i for i, hit in enumerate(self.hits) if hit[:2] == place))
+        found = next((i for i, hit in enumerate(self.hits) if hit[:2] == place), None)
+        if found is not None:
+            self.show_hit(found)
 
     def show_hit(self, number):
         focus = self.focusWidget()
@@ -2334,7 +2342,11 @@ class Reader(QDialog):
         text.ensurePolished()
         text.letters *= (width - 34) / text.column()  # as wide as the bubble
         text.AFTER_CAPTION = 4
-        text.typeset(without_colors(catalog.styled(self.sketch(catalog.placed(note, self.book.rules(chapter)), text), [], size)), True, False)
+        try:
+            rules = self.book.rules(chapter)
+        except Exception:
+            rules = []
+        text.typeset(without_colors(catalog.styled(self.sketch(catalog.placed(note, rules), text), [], size)), True, False)
         top = QTextBlockFormat()
         top.setTopMargin(0)
         QTextCursor(text.document()).mergeBlockFormat(top)
